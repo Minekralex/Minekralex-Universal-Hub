@@ -4,157 +4,437 @@ Grab.Name = "Grab"
 function Grab.Init(Hub)
     local Players    = game:GetService("Players")
     local RunService = game:GetService("RunService")
+    local UIS        = game:GetService("UserInputService")
     local Player     = Players.LocalPlayer
     local Mouse      = Player:GetMouse()
 
-    -- Einstellungen (werden über die UI verändert)
+    local MODE_TAP   = "Tippen (Touch)"
+    local MODE_HOLD  = "Halten (Maus+Tool)"
+    local ACT_GRAB   = "Greifen"
+    local ACT_ORBIT  = "Orbit"
+
     local S = {
-        Enabled     = false,
-        Jitter      = true,
-        Strength    = 1,
-        MaxDistance = 500,
-        ShowOwned   = true,
+        Enabled      = false,
+        Mode         = UIS.TouchEnabled and MODE_TAP or MODE_HOLD,
+        Action       = ACT_GRAB,
+        -- Greifen
+        Distance     = 20,
+        KeepDistance = true,
+        ThrowPower   = 120,
+        Jitter       = true,
+        Strength     = 1,
+        MaxDistance  = 500,
+        FollowRot    = false,
+        ShowOwned    = true,
+        ShowHud      = true,
+        -- Orbit
+        OrbitRadius  = 5,
+        OrbitSpeed   = 3,     -- rad/s
+        OrbitHeight  = 0.5,
+        OrbitSpread  = true,  -- Teile gleichmäßig auf dem Kreis verteilen
+        OrbitMax     = 20,
     }
 
-    local Tool, Handle
+    local Tool
     local Current, A0, A1, AL, AO
+    local offX, offY = 0, 0
+    local holdVel, lastHoldPos = Vector3.zero, nil
+
+    local Orbiting = {}       -- { {Part=, Orig={}, Last=Vector3, Vel=Vector3} }
+    local orbitAngle = 0
+
+    local HoldPart = Instance.new("Part")
+    HoldPart.Name = "GrabHold"
+    HoldPart.Anchored = true
+    HoldPart.CanCollide = false
+    HoldPart.CanQuery = false
+    HoldPart.CanTouch = false
+    HoldPart.Transparency = 1
+    HoldPart.Size = Vector3.new(0.1, 0.1, 0.1)
+    HoldPart.Parent = workspace.Terrain
 
     local Outline = Instance.new("SelectionBox")
     Outline.Color3 = Color3.new(0, 1, 0)
-    Outline.LineThickness = 0.01
+    Outline.LineThickness = 0.02
     Outline.Parent = workspace.Terrain
 
+    local distSlider, radSlider, UpdateHud
+
     ------------------------------------------------------------
-    -- Logik
+    -- Gemeinsame Prüfung
     ------------------------------------------------------------
-    local function Release(throw)
-        if Current then
-            pcall(function()
-                Current.CanCollide = true
-                if throw and Handle and Handle.Parent then
-                    Current.AssemblyLinearVelocity  = Handle.AssemblyLinearVelocity
-                    Current.AssemblyAngularVelocity = Handle.AssemblyAngularVelocity
-                end
-            end)
+    local function CanGrab(part)
+        if not part or not part:IsA("BasePart") then return false, "Kein Part" end
+        if part.Anchored then return false, "Part ist geankert" end
+        local okG, grounded = pcall(part.IsGrounded, part)
+        if okG and grounded then return false, "Part ist mit geanktertem Teil verbunden" end
+        if part:FindFirstChildOfClass("WeldConstraint") then return false, "Part ist verschweißt" end
+        local char = Player.Character
+        if char and part:IsDescendantOf(char) then return false, "Eigener Charakter" end
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if root and (part.Position - root.Position).Magnitude > S.MaxDistance then
+            return false, "Zu weit weg"
         end
+        return true
+    end
+
+    ------------------------------------------------------------
+    -- Greifen
+    ------------------------------------------------------------
+    local function Release(vel)
+        local part = Current
         for _, o in ipairs({A0, A1, AL, AO}) do
             if o then pcall(function() o:Destroy() end) end
         end
         A0, A1, AL, AO, Current = nil, nil, nil, nil, nil
+        lastHoldPos = nil
         Outline.Adornee = nil
+        if part and part.Parent then
+            part.CanCollide = true
+            if vel then part.AssemblyLinearVelocity = vel end
+        end
     end
 
-    local function Align(target)
-        A0 = Instance.new("Attachment", target)
-        A1 = Instance.new("Attachment", Handle)
+    ------------------------------------------------------------
+    -- Orbit
+    ------------------------------------------------------------
+    local function OrbitIndex(part)
+        for i, e in ipairs(Orbiting) do
+            if e.Part == part then return i end
+        end
+    end
 
-        AL = Instance.new("AlignPosition", target)
-        AL.Attachment0 = A0
-        AL.Attachment1 = A1
+    local function OrbitRemove(index, vel)
+        local e = table.remove(Orbiting, index)
+        if not e then return end
+        local p = e.Part
+        if p and p.Parent then
+            pcall(function()
+                p.CanCollide = e.Orig.CanCollide
+                p.CanTouch   = e.Orig.CanTouch
+                p.Massless   = e.Orig.Massless
+                p.AssemblyLinearVelocity = vel or Vector3.zero
+            end)
+        end
+    end
+
+    -- velFn(entry) -> Vector3 (optional)
+    local function OrbitClear(velFn)
+        for i = #Orbiting, 1, -1 do
+            local e = Orbiting[i]
+            OrbitRemove(i, velFn and velFn(e) or nil)
+        end
+    end
+
+    local function OrbitAdd(part)
+        local ok, why = CanGrab(part)
+        if not ok then Hub:Notify(why, 1.5) return end
+        if #Orbiting >= S.OrbitMax then
+            Hub:Notify("Max. " .. S.OrbitMax .. " Teile im Orbit", 1.5)
+            return
+        end
+        if part == Current then Release(nil) end
+
+        table.insert(Orbiting, {
+            Part = part,
+            Orig = {CanCollide = part.CanCollide, CanTouch = part.CanTouch, Massless = part.Massless},
+            Last = part.Position,
+            Vel  = Vector3.zero,
+        })
+        part.CanCollide = false
+        part.CanTouch = false
+        part.Massless = true
+    end
+
+    local function OrbitToggle(part)
+        if not part then return end
+        local i = OrbitIndex(part)
+        if i then OrbitRemove(i, Orbiting[i].Vel) else OrbitAdd(part) end
+    end
+
+    ------------------------------------------------------------
+    -- Greifen: Part aufnehmen
+    ------------------------------------------------------------
+    local function GrabPart(part)
+        local ok, why = CanGrab(part)
+        if not ok then Hub:Notify(why, 1.5) return false end
+        local oi = OrbitIndex(part)
+        if oi then OrbitRemove(oi, nil) end
+        Release(nil)
+
+        local cam = workspace.CurrentCamera
+        local rel = cam.CFrame:PointToObjectSpace(part.Position)
+        offX, offY = rel.X, rel.Y
+        if S.KeepDistance and rel.Z < -2 then
+            S.Distance = math.clamp(-rel.Z, 5, 150)
+            if distSlider then distSlider:Set(S.Distance, true) end
+        end
+        HoldPart.CFrame = cam.CFrame * CFrame.new(offX, offY, -S.Distance)
+
+        A0 = Instance.new("Attachment", part)
+        A1 = Instance.new("Attachment", HoldPart)
+
+        AL = Instance.new("AlignPosition", part)
+        AL.Attachment0, AL.Attachment1 = A0, A1
         AL.Responsiveness = math.huge
         AL.MaxForce = math.huge
         AL.MaxVelocity = math.huge
 
-        AO = Instance.new("AlignOrientation", target)
-        AO.Attachment0 = A0
-        AO.Attachment1 = A1
-        AO.Responsiveness = math.huge
-        AO.MaxTorque = math.huge
-        AO.MaxAngularVelocity = math.huge
-
-        Current = target
-        target.CanCollide = false
-    end
-
-    local function IsHolding()
-        return Tool and Tool.Parent == Player.Character
-    end
-
-    local function DoGrab()
-        if not S.Enabled or not IsHolding() then return end
-        Release(false)
-
-        local target = Mouse.Target
-        if not target or target.Anchored then return end
-        if target:FindFirstChildOfClass("WeldConstraint") then return end
-        if target:IsDescendantOf(Player.Character) then return end
-
-        local root = Player.Character:FindFirstChild("HumanoidRootPart")
-        if root and (target.Position - root.Position).Magnitude > S.MaxDistance then
-            return
+        if S.FollowRot then
+            AO = Instance.new("AlignOrientation", part)
+            AO.Attachment0, AO.Attachment1 = A0, A1
+            AO.Responsiveness = math.huge
+            AO.MaxTorque = math.huge
+            AO.MaxAngularVelocity = math.huge
         end
-        Align(target)
+
+        part.CanCollide = false
+        Current = part
+        return true
     end
 
-    local function DoDrop()
-        if IsHolding() then Release(true) end
+    -- Aktionen, die je nach Modus (Greifen/Orbit) wirken
+    local function Throw()
+        local cam = workspace.CurrentCamera
+        local dir = cam.CFrame.LookVector * S.ThrowPower
+        if S.Action == ACT_ORBIT then
+            OrbitClear(function() return dir end)
+        elseif Current then
+            Release(dir)
+        end
     end
 
+    local function Drop()
+        if S.Action == ACT_ORBIT then
+            OrbitClear(function(e) return e.Vel end)
+        else
+            Release(holdVel)
+        end
+    end
+
+    local function StopAll()
+        Release(Vector3.zero)
+        OrbitClear(function() return Vector3.zero end)
+    end
+
+    ------------------------------------------------------------
+    -- Tool (nur im Modus "Halten")
+    ------------------------------------------------------------
     local function DestroyTool()
-        Release(false)
         if Tool then Tool:Destroy() end
-        Tool, Handle = nil, nil
+        Tool = nil
     end
 
     local function CreateTool()
         DestroyTool()
         local backpack = Player:FindFirstChildOfClass("Backpack")
         if not backpack then return end
-
         Tool = Instance.new("Tool")
-        Tool.Name = "Grab"
+        Tool.Name = (S.Action == ACT_ORBIT) and "Orbit tool" or "Grab"
+        Tool.RequiresHandle = false
         Tool.CanBeDropped = false
-
-        Handle = Instance.new("Part")
-        Handle.Name = "Handle"
-        Handle.Size = Vector3.zero
-        Handle.CanCollide = false
-        Handle.Transparency = 1
-        Handle.Parent = Tool
-
-        Tool.Unequipped:Connect(function() Release(true) end)
+        Tool.Unequipped:Connect(function() Release(nil) end)
         Tool.Parent = backpack
     end
 
-    -- Aufräumen beim Unload (Tool, Constraints, SelectionBox)
-    Hub:OnUnload(function()
-        DestroyTool()
-        Outline:Destroy()
+    local function Refresh()
+        Release(nil)
+        if S.Enabled and S.Mode == MODE_HOLD then CreateTool() else DestroyTool() end
+        if UpdateHud then UpdateHud() end
+    end
+
+    ------------------------------------------------------------
+    -- Touch-HUD
+    ------------------------------------------------------------
+    local Hud = Instance.new("Frame")
+    Hud.Name = "GrabHud"
+    Hud.AnchorPoint = Vector2.new(1, 0.5)
+    Hud.Position = UDim2.new(1, -10, 0.5, 0)
+    Hud.Size = UDim2.fromOffset(72, 5 * 44 + 4 * 6)
+    Hud.BackgroundTransparency = 1
+    Hud.Visible = false
+    Hud.Parent = Hub.Gui
+
+    local layout = Instance.new("UIListLayout", Hud)
+    layout.Padding = UDim.new(0, 6)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+
+    local function HudButton(text, order, color, callback)
+        local b = Instance.new("TextButton")
+        b.Text = text
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 14
+        b.TextColor3 = Color3.new(1, 1, 1)
+        b.BackgroundColor3 = color
+        b.BackgroundTransparency = 0.25
+        b.Size = UDim2.new(1, 0, 0, 44)
+        b.BorderSizePixel = 0
+        b.LayoutOrder = order
+        b.AutoButtonColor = true
+        b.Parent = Hud
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+        Hub:Connect(b.Activated, callback)
+        return b
+    end
+
+    local function SetDistance(d)
+        S.Distance = math.clamp(d, 5, 150)
+        if distSlider then distSlider:Set(S.Distance, true) end
+    end
+    local function SetRadius(r)
+        S.OrbitRadius = math.clamp(r, 2, 50)
+        if radSlider then radSlider:Set(S.OrbitRadius, true) end
+    end
+
+    local neutral = Color3.fromRGB(40, 42, 56)
+    local btnUp = HudButton("▲ Weg", 1, neutral, function()
+        if S.Action == ACT_ORBIT then SetRadius(S.OrbitRadius + 1) else SetDistance(S.Distance + 5) end
+    end)
+    local btnDown = HudButton("▼ Ran", 2, neutral, function()
+        if S.Action == ACT_ORBIT then SetRadius(S.OrbitRadius - 1) else SetDistance(S.Distance - 5) end
+    end)
+    HudButton("Wurf",    3, Color3.fromRGB(84, 160, 220), Throw)
+    HudButton("Ablegen", 4, Color3.fromRGB(84, 200, 110), Drop)
+    HudButton("Stopp",   5, Color3.fromRGB(220, 80, 80), StopAll)
+
+    function UpdateHud()
+        Hud.Visible = S.Enabled and S.ShowHud
+        local orbit = S.Action == ACT_ORBIT
+        btnUp.Text   = orbit and "▲ Radius" or "▲ Weg"
+        btnDown.Text = orbit and "▼ Radius" or "▼ Ran"
+    end
+
+    ------------------------------------------------------------
+    -- Eingaben
+    ------------------------------------------------------------
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+    Hub:Connect(UIS.TouchTapInWorld, function(pos, processedByUI)
+        if processedByUI or not S.Enabled or S.Mode ~= MODE_TAP then return end
+        local cam = workspace.CurrentCamera
+        rayParams.FilterDescendantsInstances = {Player.Character, HoldPart}
+        local ray = cam:ScreenPointToRay(pos.X, pos.Y)
+        local hit = workspace:Raycast(ray.Origin, ray.Direction * 2000, rayParams)
+
+        if S.Action == ACT_ORBIT then
+            -- Antippen: ins Orbit aufnehmen / wieder entfernen
+            if hit then OrbitToggle(hit.Instance) end
+            return
+        end
+
+        if hit and hit.Instance == Current then
+            Release(holdVel)        -- gehaltenes Teil erneut antippen = ablegen
+        elseif hit then
+            GrabPart(hit.Instance)  -- neues Teil greifen
+        elseif Current then
+            Release(holdVel)        -- ins Leere tippen = ablegen
+        end
+    end)
+
+    Hub:Connect(Mouse.Button1Down, function()
+        if not S.Enabled or S.Mode ~= MODE_HOLD then return end
+        if not (Tool and Tool.Parent == Player.Character) then return end
+        if S.Action == ACT_ORBIT then
+            OrbitToggle(Mouse.Target)
+        else
+            GrabPart(Mouse.Target)
+        end
+    end)
+    Hub:Connect(Mouse.Button1Up, function()
+        if S.Mode == MODE_HOLD and S.Action == ACT_GRAB and Current then
+            Release(holdVel)
+        end
+    end)
+
+    Hub:Connect(UIS.InputChanged, function(input, gpe)
+        if gpe then return end
+        if input.UserInputType == Enum.UserInputType.MouseWheel then
+            if S.Action == ACT_ORBIT and #Orbiting > 0 then
+                SetRadius(S.OrbitRadius + input.Position.Z)
+            elseif Current then
+                SetDistance(S.Distance + input.Position.Z * 3)
+            end
+        end
     end)
 
     ------------------------------------------------------------
-    -- Verbindungen (werden beim Unload automatisch getrennt)
+    -- Frame-Updates
     ------------------------------------------------------------
-    Hub:Connect(Mouse.Button1Down, DoGrab)
-    Hub:Connect(Mouse.Button1Up, DoDrop)
+    Hub:Connect(RunService.RenderStepped, function(dt)
+        if not Current then return end
+        if not Current.Parent then Release(nil) return end
+        local cam = workspace.CurrentCamera
+        local newCF = cam.CFrame * CFrame.new(offX, offY, -S.Distance)
+        if lastHoldPos and dt > 0 then
+            holdVel = holdVel:Lerp((newCF.Position - lastHoldPos) / dt, 0.35)
+        end
+        lastHoldPos = newCF.Position
+        HoldPart.CFrame = newCF
+    end)
 
-    Hub:Connect(RunService.Heartbeat, function()
+    Hub:Connect(RunService.Heartbeat, function(dt)
+        -- Greif-Jitter / Besitz-Anzeige
         if Current and Current.Parent then
-            if S.ShowOwned and Current.ReceiveAge == 0 then
-                Outline.Adornee = Current
-            else
-                Outline.Adornee = nil
-            end
-            if S.Jitter and Current.ReceiveAge == 0 then
+            local owned = Current.ReceiveAge == 0
+            Outline.Adornee = (S.ShowOwned and owned) and Current or nil
+            if S.Jitter and owned then
                 local t = os.clock() * 15
                 local s = math.pi * math.sin(t)
                 local r = math.pi / 6 * math.sin(t)
                 Current.AssemblyLinearVelocity =
                     Vector3.new(-25.1 + s, 25.1 + s, 25.1 + s) * S.Strength
-                Current.AssemblyAngularVelocity =
-                    Vector3.new(r, r, r) * S.Strength
+                Current.AssemblyAngularVelocity = Vector3.new(r, r, r) * S.Strength
             end
         else
             Outline.Adornee = nil
         end
+
+        -- Orbit
+        local n = #Orbiting
+        if n == 0 then return end
+        local char = Player.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not hrp then return end
+
+        orbitAngle = (orbitAngle + S.OrbitSpeed * dt) % (math.pi * 2)
+        local center = hrp.Position
+        for i = n, 1, -1 do
+            local e = Orbiting[i]
+            local p = e.Part
+            if not p or not p.Parent then
+                table.remove(Orbiting, i)
+            else
+                local a = orbitAngle
+                if S.OrbitSpread then a += (i - 1) * (math.pi * 2 / n) end
+                local pos = center + Vector3.new(
+                    math.cos(a) * S.OrbitRadius,
+                    S.OrbitHeight,
+                    math.sin(a) * S.OrbitRadius
+                )
+                if dt > 0 then e.Vel = (pos - e.Last) / dt end
+                e.Last = pos
+                p.CFrame = CFrame.new(pos, center)
+                p.AssemblyLinearVelocity = Vector3.zero
+                p.AssemblyAngularVelocity = Vector3.zero
+            end
+        end
     end)
 
-    -- Nach Respawn Tool neu erstellen
     Hub:Connect(Player.CharacterAdded, function()
         if S.Enabled then
             task.wait(0.5)
-            CreateTool()
+            Refresh()
         end
+    end)
+
+    Hub:OnUnload(function()
+        Release(nil)
+        OrbitClear(nil)
+        DestroyTool()
+        HoldPart:Destroy()
+        Outline:Destroy()
+        Hud:Destroy()
     end)
 
     ------------------------------------------------------------
@@ -162,33 +442,64 @@ function Grab.Init(Hub)
     ------------------------------------------------------------
     local tab = Hub:CreateTab("Grab")
 
-    tab:AddSection("Tool")
-    tab:AddToggle("Grab-Tool aktiv", false, function(state)
-        S.Enabled = state
-        if state then
-            CreateTool()
-            Hub:Notify("Grab-Tool im Inventar – ausrüsten & klicken")
-        else
-            DestroyTool()
+    local function Hint()
+        if S.Mode == MODE_TAP then
+            return S.Action == ACT_ORBIT
+                and "Teile antippen = ins Orbit, nochmal antippen = entfernen"
+                or "Teil antippen = greifen, nochmal antippen = ablegen"
         end
-    end)
-    tab:AddButton("Tool neu erstellen", function()
-        if S.Enabled then CreateTool() else Hub:Notify("Erst 'Grab-Tool aktiv' einschalten") end
-    end)
-    tab:AddButton("Loslassen", function() Release(true) end)
+        return "Tool im Inventar ausrüsten und klicken"
+    end
 
-    tab:AddSection("Einstellungen")
-    tab:AddSlider("Max. Distanz", 10, 1000, 500, function(v) S.MaxDistance = v end, 10)
+    tab:AddSection("Steuerung")
+    tab:AddToggle("Aktiv", false, function(v)
+        S.Enabled = v
+        if not v then OrbitClear(nil) end
+        Refresh()
+        if v then Hub:Notify(Hint(), 3) end
+    end)
+    tab:AddDropdown("Aktion", {ACT_GRAB, ACT_ORBIT}, S.Action, function(v)
+        S.Action = v
+        Refresh()
+        if S.Enabled then Hub:Notify(Hint(), 3) end
+    end)
+    tab:AddDropdown("Modus", {MODE_TAP, MODE_HOLD}, S.Mode, function(v)
+        S.Mode = v
+        Refresh()
+    end)
+    tab:AddToggle("Touch-Buttons anzeigen", true, function(v)
+        S.ShowHud = v
+        UpdateHud()
+    end)
+
+    tab:AddSection("Orbit")
+    radSlider = tab:AddSlider("Radius", 2, 50, S.OrbitRadius, function(v) S.OrbitRadius = v end, 1)
+    tab:AddSlider("Geschwindigkeit", 0, 15, S.OrbitSpeed, function(v) S.OrbitSpeed = v end, 0.5)
+    tab:AddSlider("Höhe", -5, 20, S.OrbitHeight, function(v) S.OrbitHeight = v end, 0.5)
+    tab:AddSlider("Max. Teile", 1, 50, S.OrbitMax, function(v) S.OrbitMax = v end, 1)
+    tab:AddToggle("Gleichmäßig verteilen", true, function(v) S.OrbitSpread = v end)
+    tab:AddButton("Orbit auflösen", function()
+        OrbitClear(function(e) return e.Vel end)
+    end)
+
+    tab:AddSection("Greifen")
+    distSlider = tab:AddSlider("Distanz", 5, 150, S.Distance, function(v) S.Distance = v end, 1)
+    tab:AddToggle("Distanz beim Greifen übernehmen", true, function(v) S.KeepDistance = v end)
+    tab:AddSlider("Wurfkraft", 20, 400, S.ThrowPower, function(v) S.ThrowPower = v end, 5)
+    tab:AddToggle("Rotation folgt Kamera", false, function(v) S.FollowRot = v end)
+    tab:AddSlider("Max. Reichweite", 10, 1000, S.MaxDistance, function(v) S.MaxDistance = v end, 10)
+
+    tab:AddSection("Netzwerk")
     tab:AddToggle("Besitz-Anzeige (grün)", true, function(v) S.ShowOwned = v end)
     tab:AddToggle("Velocity-Jitter", true, function(v) S.Jitter = v end)
-    tab:AddSlider("Jitter-Stärke", 0, 5, 1, function(v) S.Strength = v end, 0.1)
+    tab:AddSlider("Jitter-Stärke", 0, 5, S.Strength, function(v) S.Strength = v end, 0.1)
 
-    tab:AddSection("Info")
-    tab:AddLabel("Linksklick halten = greifen, loslassen = werfen. Funktioniert nur bei ungeankerten Parts.")
-end
+    tab:AddSection("Aktionen")
+    tab:AddButton("Werfen", Throw)
+    tab:AddButton("Ablegen", Drop)
+    tab:AddButton("Alles stoppen", StopAll)
 
-function Grab.Unload()
-    -- Aufräumen läuft über Hub:OnUnload in Init
+    tab:AddLabel("Aktion 'Orbit': Teile kreisen um deinen Charakter. HUD-Buttons ▲/▼ ändern dann den Radius.")
 end
 
 return Grab
