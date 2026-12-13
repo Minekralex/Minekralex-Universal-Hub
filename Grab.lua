@@ -58,7 +58,7 @@ function Grab.Init(Hub)
     Outline.LineThickness = 0.02
     Outline.Parent = workspace.Terrain
 
-    local distSlider, radSlider, UpdateHud
+    local distSlider, radSlider, UpdateHud, actionDropdown
 
     ------------------------------------------------------------
     -- Gemeinsame Prüfung
@@ -244,13 +244,79 @@ function Grab.Init(Hub)
     end
 
     ------------------------------------------------------------
+    -- Alle losen Teile auswählen (ins Orbit aufnehmen)
+    ------------------------------------------------------------
+    local function SelectAllLoose()
+        if not S.Enabled then
+            Hub:Notify("Erst 'Aktiv' einschalten", 2)
+            return
+        end
+        local char = Player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not root then
+            Hub:Notify("Charakter nicht gefunden", 2)
+            return
+        end
+
+        -- Auf Orbit umschalten, damit Werfen/Ablegen/Stopp auf die Teile wirken
+        if S.Action ~= ACT_ORBIT then
+            S.Action = ACT_ORBIT
+            if actionDropdown then actionDropdown:Set(ACT_ORBIT, true) end
+            Refresh()
+        end
+
+        local free = S.OrbitMax - #Orbiting
+        if free <= 0 then
+            Hub:Notify("Orbit ist voll (" .. S.OrbitMax .. "). 'Max. Teile' erhöhen.", 2.5)
+            return
+        end
+
+        -- Charaktere aller Spieler ausschließen
+        local chars = {}
+        for _, pl in ipairs(Players:GetPlayers()) do
+            if pl.Character then table.insert(chars, pl.Character) end
+        end
+
+        local found = {}
+        for _, inst in ipairs(workspace:GetDescendants()) do
+            if inst:IsA("BasePart") and not inst:IsA("Terrain")
+                and inst ~= HoldPart and not inst.Anchored and not OrbitIndex(inst) then
+                local isChar = false
+                for _, c in ipairs(chars) do
+                    if inst:IsDescendantOf(c) then isChar = true break end
+                end
+                if not isChar and (CanGrab(inst)) then
+                    table.insert(found, {Part = inst, Dist = (inst.Position - root.Position).Magnitude})
+                end
+            end
+        end
+
+        if #found == 0 then
+            Hub:Notify("Keine losen Teile in Reichweite gefunden", 2.5)
+            return
+        end
+
+        table.sort(found, function(a, b) return a.Dist < b.Dist end) -- nächste zuerst
+
+        local before = #Orbiting
+        for i = 1, math.min(free, #found) do
+            OrbitAdd(found[i].Part)
+        end
+        local added = #Orbiting - before
+
+        local msg = added .. " lose Teile ausgewählt"
+        if #found > free then msg = msg .. " (von " .. #found .. ", Limit erreicht)" end
+        Hub:Notify(msg, 3)
+    end
+
+    ------------------------------------------------------------
     -- Touch-HUD
     ------------------------------------------------------------
     local Hud = Instance.new("Frame")
     Hud.Name = "GrabHud"
     Hud.AnchorPoint = Vector2.new(1, 0.5)
     Hud.Position = UDim2.new(1, -10, 0.5, 0)
-    Hud.Size = UDim2.fromOffset(72, 5 * 44 + 4 * 6)
+    Hud.Size = UDim2.fromOffset(72, 6 * 44 + 5 * 6)
     Hud.BackgroundTransparency = 1
     Hud.Visible = false
     Hud.Parent = Hub.Gui
@@ -296,6 +362,7 @@ function Grab.Init(Hub)
     HudButton("Wurf",    3, Color3.fromRGB(84, 160, 220), Throw)
     HudButton("Ablegen", 4, Color3.fromRGB(84, 200, 110), Drop)
     HudButton("Stopp",   5, Color3.fromRGB(220, 80, 80), StopAll)
+    HudButton("Alle",    6, Color3.fromRGB(150, 110, 220), SelectAllLoose)
 
     function UpdateHud()
         Hud.Visible = S.Enabled and S.ShowHud
@@ -458,7 +525,7 @@ function Grab.Init(Hub)
         Refresh()
         if v then Hub:Notify(Hint(), 3) end
     end)
-    tab:AddDropdown("Aktion", {ACT_GRAB, ACT_ORBIT}, S.Action, function(v)
+    actionDropdown = tab:AddDropdown("Aktion", {ACT_GRAB, ACT_ORBIT}, S.Action, function(v)
         S.Action = v
         Refresh()
         if S.Enabled then Hub:Notify(Hint(), 3) end
@@ -478,6 +545,7 @@ function Grab.Init(Hub)
     tab:AddSlider("Höhe", -5, 20, S.OrbitHeight, function(v) S.OrbitHeight = v end, 0.5)
     tab:AddSlider("Max. Teile", 1, 50, S.OrbitMax, function(v) S.OrbitMax = v end, 1)
     tab:AddToggle("Gleichmäßig verteilen", true, function(v) S.OrbitSpread = v end)
+    tab:AddButton("Alle losen Teile auswählen", SelectAllLoose)
     tab:AddButton("Orbit auflösen", function()
         OrbitClear(function(e) return e.Vel end)
     end)
