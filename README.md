@@ -16,14 +16,14 @@ Modulares Hub-UI für Roblox-Executor (getestet auf Delta-Basis, mobil und PC). 
 2. Führe das Hub im Executor aus:
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/DEIN_USER/DEIN_REPO/main/MinekralexHubUi.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/DEIN_USER/DEIN_REPO/refs/heads/main/MinekralexHubUi.lua"))()
 ```
 
 3. Öffne im Hub den Tab **Main**, füge einen Raw-Link ein und tippe auf **Modul laden**:
 
 ```
-https://raw.githubusercontent.com/DEIN_USER/DEIN_REPO/main/Grab.lua
-https://raw.githubusercontent.com/DEIN_USER/DEIN_REPO/main/Players.lua
+https://raw.githubusercontent.com/DEIN_USER/DEIN_REPO/refs/heads/main/Grab.lua
+https://raw.githubusercontent.com/DEIN_USER/DEIN_REPO/refs/heads/main/Players.lua
 ```
 
 Normale GitHub-Links (`github.com/.../blob/...`) werden automatisch in Raw-Links umgewandelt. Geladene Module werden gespeichert (Ordner `MinekralexHub/modules.json`, falls der Executor `writefile` unterstützt) und beim nächsten Start automatisch wieder geladen.
