@@ -1,7 +1,7 @@
-local PlayersMod = {}
-PlayersMod.Name = "Players"
+local Players = {}
+Players.Name = "Players"
 
-function PlayersMod.Init(Hub)
+function Players.Init(Hub)
     local Players    = game:GetService("Players")
     local RunService = game:GetService("RunService")
     local LP         = Players.LocalPlayer
@@ -307,8 +307,8 @@ function PlayersMod.Init(Hub)
     tab:AddLabel("Tipp: Mit Spectate siehst du die Kamera des Ziels. Ausschalten stellt deine Kamera wieder her.")
 end
 
-function PlayersMod.Unload()
+function Players.Unload()
     -- Aufräumen läuft über Hub:OnUnload in Init
 end
 
-return PlayersMod
+return Players
