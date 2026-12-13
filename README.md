@@ -9,10 +9,11 @@ Modulares Hub-UI für Roblox-Executor (getestet auf Delta-Basis, mobil und PC). 
 | `MinekralexHubUi.lua` | Das Hub (UI, Modul-Loader, Universal-Tab) |
 | `Grab.lua` | Modul: Teile greifen und um den Charakter kreisen lassen (Orbit) |
 | `Players.lua` | Modul: ESP, Spectate, Teleport zu Spielern |
+| `Obby.lua` | Modul: Interaktive Parts feuern |
 
 ## Schnellstart
 
-1. Lade die drei Dateien in dein Repository hoch (z. B. Branch `main`).
+1. Lade die vier Dateien in dein Repository hoch (z. B. Branch `main`).
 2. Führe das Hub im Executor aus:
 
 ```lua
@@ -24,6 +25,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/DEIN_USER/DEIN_REPO/r
 ```
 https://raw.githubusercontent.com/DEIN_USER/DEIN_REPO/refs/heads/main/Grab.lua
 https://raw.githubusercontent.com/DEIN_USER/DEIN_REPO/refs/heads/main/Players.lua
+https://raw.githubusercontent.com/DEIN_USER/DEIN_REPO/refs/heads/main/Obby.lua
 ```
 
 Normale GitHub-Links (`github.com/.../blob/...`) werden automatisch in Raw-Links umgewandelt. Geladene Module werden gespeichert (Ordner `MinekralexHub/modules.json`, falls der Executor `writefile` unterstützt) und beim nächsten Start automatisch wieder geladen.
