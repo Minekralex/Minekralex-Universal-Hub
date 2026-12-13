@@ -1,6 +1,6 @@
 --[[
     ╔══════════════════════════════════════════════╗
-    ║              MinekralexHubUi v1.0            ║
+    ║              MinekralexHubUi v1.1            ║
     ║  Modulares Hub-UI  |  1 Script  |  Delta OK  ║
     ╚══════════════════════════════════════════════╝
 ]]
@@ -21,6 +21,7 @@ local RunService      = game:GetService("RunService")
 local HttpService     = game:GetService("HttpService")
 local Lighting        = game:GetService("Lighting")
 local TeleportService = game:GetService("TeleportService")
+local Workspace       = game:GetService("Workspace")
 local LocalPlayer     = Players.LocalPlayer
 
 --------------------------------------------------------------------
@@ -45,7 +46,7 @@ local Theme = {
 --------------------------------------------------------------------
 local Hub = {
     Name        = "MinekralexHubUi",
-    Version     = "1.0",
+    Version     = "1.1",
     Tabs        = {},   -- [name] = Tab
     TabOrder    = {},
     Modules     = {},   -- [name] = Record
@@ -762,6 +763,10 @@ local function getHum()
     local c = LocalPlayer.Character
     return c and c:FindFirstChildOfClass("Humanoid")
 end
+local function getRoot()
+    local c = LocalPlayer.Character
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
 
 Uni:AddSection("Bewegung")
 local wantSpeed, wantJump
@@ -800,6 +805,86 @@ Hub:Connect(RunService.Stepped, function()
             if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
         end
     end
+end)
+
+-- Gravity (gilt global für den Server, wirkt sich also auf alle aus)
+local DEFAULT_GRAVITY = Workspace.Gravity
+local gravityOn = false
+Uni:AddToggle("Custom Gravity", false, function(s)
+    gravityOn = s
+    if not s then Workspace.Gravity = DEFAULT_GRAVITY end
+end)
+Uni:AddSlider("Gravity", 0, 400, DEFAULT_GRAVITY, function(v)
+    if gravityOn then Workspace.Gravity = v end
+end, 1)
+
+--------------------------------------------------------------------
+-- Waypoints (4 Slots, lokal gespeichert pro Spiel/Place)
+--------------------------------------------------------------------
+Uni:AddSection("Waypoints")
+
+local WP_FILE = SAVE_DIR .. "/waypoints_" .. tostring(game.PlaceId) .. ".json"
+local Waypoints = {} -- [slot] = {X=,Y=,Z=}
+
+local function saveWaypoints()
+    if not hasFS() then return end
+    pcall(function()
+        if type(makefolder) == "function" and type(isfolder) == "function" and not isfolder(SAVE_DIR) then
+            makefolder(SAVE_DIR)
+        end
+        writefile(WP_FILE, HttpService:JSONEncode(Waypoints))
+    end)
+end
+
+local function loadWaypointsFromDisk()
+    if not hasFS() then return end
+    local ok, data = pcall(function()
+        if isfile(WP_FILE) then return HttpService:JSONDecode(readfile(WP_FILE)) end
+    end)
+    if ok and type(data) == "table" then Waypoints = data end
+end
+loadWaypointsFromDisk()
+
+local wpLabels = {}
+local function wpText(slot)
+    local p = Waypoints[tostring(slot)] or Waypoints[slot]
+    if p then
+        return string.format("Slot %d: %.0f, %.0f, %.0f", slot, p.X, p.Y, p.Z)
+    end
+    return "Slot " .. slot .. ": leer"
+end
+
+for slot = 1, 4 do
+    wpLabels[slot] = Uni:AddLabel(wpText(slot))
+end
+
+local function refreshWpLabels()
+    for slot = 1, 4 do wpLabels[slot]:Set(wpText(slot)) end
+end
+refreshWpLabels()
+
+for slot = 1, 4 do
+    Uni:AddButton("Speichern: Slot " .. slot, function()
+        local r = getRoot()
+        if not r then Hub:Notify("Charakter nicht gefunden") return end
+        Waypoints[tostring(slot)] = {X = r.Position.X, Y = r.Position.Y, Z = r.Position.Z}
+        saveWaypoints()
+        refreshWpLabels()
+        Hub:Notify("Waypoint " .. slot .. " gespeichert")
+    end)
+    Uni:AddButton("Teleport: Slot " .. slot, function()
+        local p = Waypoints[tostring(slot)]
+        local r = getRoot()
+        if not p then Hub:Notify("Slot " .. slot .. " ist leer") return end
+        if not r then Hub:Notify("Charakter nicht gefunden") return end
+        r.CFrame = CFrame.new(p.X, p.Y, p.Z)
+    end)
+end
+Uni:AddButton("Alle Waypoints löschen", function()
+    Waypoints = {}
+    saveWaypoints()
+    refreshWpLabels()
+    Hub:Notify("Waypoints gelöscht")
 end)
 
 Uni:AddSection("Welt")
