@@ -1,6 +1,6 @@
 --[[
     ╔══════════════════════════════════════════════╗
-    ║              MinekralexHubUi v1.1            ║
+    ║              MinekralexHubUi v1.2            ║
     ║  Modulares Hub-UI  |  1 Script  |  Delta OK  ║
     ╚══════════════════════════════════════════════╝
 ]]
@@ -46,7 +46,7 @@ local Theme = {
 --------------------------------------------------------------------
 local Hub = {
     Name        = "MinekralexHubUi",
-    Version     = "1.1",
+    Version     = "1.2",
     Tabs        = {},   -- [name] = Tab
     TabOrder    = {},
     Modules     = {},   -- [name] = Record
@@ -807,6 +807,138 @@ Hub:Connect(RunService.Stepped, function()
     end
 end)
 
+--------------------------------------------------------------------
+-- Fly (PC: WASD + Space/E hoch, Ctrl/Q runter | Mobile: Thumbstick + ▲/▼ Buttons)
+--------------------------------------------------------------------
+local flyOn      = false
+local flySpeed   = 60
+local flyUpHeld  = false   -- Mobile-Buttons
+local flyDownHeld = false
+local flyBV, flyBG, flyHumState
+
+-- Mobile Auf/Ab-Buttons (nur sichtbar, wenn Fly an + Touchgerät)
+local FlyPad = Create("Frame", {
+    Name = "FlyPad", BackgroundTransparency = 1, Visible = false,
+    Size = UDim2.fromOffset(64, 140), Position = UDim2.new(1, -84, 0.5, -20),
+    Parent = Gui,
+})
+local function FlyBtn(text, y, flag)
+    local b = Create("TextButton", {
+        Text = text, Font = Theme.FontBold, TextSize = 24, TextColor3 = Theme.Text,
+        BackgroundColor3 = Theme.Element, BackgroundTransparency = 0.15,
+        Size = UDim2.fromOffset(64, 64), Position = UDim2.fromOffset(0, y),
+        AutoButtonColor = false, BorderSizePixel = 0, Parent = FlyPad,
+    }, { Corner(32) })
+    Create("UIStroke", {Color = Theme.Accent, Thickness = 1.5, Parent = b})
+    local function down(i)
+        if i.UserInputType == Enum.UserInputType.Touch
+        or i.UserInputType == Enum.UserInputType.MouseButton1 then
+            flag(true); Tween(b, {BackgroundColor3 = Theme.Accent})
+        end
+    end
+    local function up(i)
+        if i.UserInputType == Enum.UserInputType.Touch
+        or i.UserInputType == Enum.UserInputType.MouseButton1 then
+            flag(false); Tween(b, {BackgroundColor3 = Theme.Element})
+        end
+    end
+    Hub:Connect(b.InputBegan, down)
+    Hub:Connect(b.InputEnded, up)
+    return b
+end
+FlyBtn("▲", 0,  function(v) flyUpHeld = v end)
+FlyBtn("▼", 76, function(v) flyDownHeld = v end)
+
+local function stopFly()
+    flyUpHeld, flyDownHeld = false, false
+    if flyBV then flyBV:Destroy() flyBV = nil end
+    if flyBG then flyBG:Destroy() flyBG = nil end
+    local h = getHum()
+    if h then
+        h.PlatformStand = false
+        pcall(function() h:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+    end
+end
+
+local function startFly()
+    local root, hum = getRoot(), getHum()
+    if not root or not hum then return false end
+    if flyBV then flyBV:Destroy() end
+    if flyBG then flyBG:Destroy() end
+    flyBV = Create("BodyVelocity", {
+        Name = "MKFlyVel", MaxForce = Vector3.new(1e6, 1e6, 1e6),
+        Velocity = Vector3.zero, P = 1e4, Parent = root,
+    })
+    flyBG = Create("BodyGyro", {
+        Name = "MKFlyGyro", MaxTorque = Vector3.new(1e6, 1e6, 1e6),
+        P = 1e4, D = 500, CFrame = root.CFrame, Parent = root,
+    })
+    hum.PlatformStand = true
+    return true
+end
+Hub._flyStop = stopFly
+
+Uni:AddToggle("Fly", false, function(s)
+    flyOn = s
+    FlyPad.Visible = s and UIS.TouchEnabled
+    if s then
+        if not startFly() then
+            Hub:Notify("Charakter nicht gefunden")
+        end
+    else
+        stopFly()
+    end
+end)
+Uni:AddSlider("Fly Speed", 10, 300, 60, function(v) flySpeed = v end, 5)
+Uni:AddLabel("PC: WASD, Space/E hoch, Ctrl/Q runter  |  Mobile: Stick + ▲▼")
+
+Hub:Connect(RunService.RenderStepped, function()
+    if not flyOn then return end
+    local root, hum, cam = getRoot(), getHum(), Workspace.CurrentCamera
+    if not root or not hum or not cam then return end
+
+    -- Falls Objekte fehlen (z.B. nach Respawn), neu erstellen
+    if not flyBV or flyBV.Parent ~= root or not flyBG or flyBG.Parent ~= root then
+        startFly()
+    end
+    if not hum.PlatformStand then hum.PlatformStand = true end
+
+    -- Bewegung: Humanoid.MoveDirection deckt WASD UND Mobile-Thumbstick ab
+    local md = hum.MoveDirection
+    local look = cam.CFrame.LookVector
+    local flatLook = Vector3.new(look.X, 0, look.Z)
+    flatLook = flatLook.Magnitude > 0.01 and flatLook.Unit or Vector3.new(0, 0, -1)
+    local right = cam.CFrame.RightVector
+    local flatRight = Vector3.new(right.X, 0, right.Z)
+    flatRight = flatRight.Magnitude > 0.01 and flatRight.Unit or Vector3.new(1, 0, 0)
+
+    local fwdAmt  = md:Dot(flatLook)
+    local sideAmt = md:Dot(flatRight)
+    -- Kamera-Neigung wirkt aufs Vorwärtsfliegen (Blick nach oben = aufwärts)
+    local dir = look * fwdAmt + flatRight * sideAmt
+
+    -- Vertikal (Tasten nur wenn keine Textbox fokussiert ist)
+    local vert = 0
+    if not UIS:GetFocusedTextBox() then
+        if UIS:IsKeyDown(Enum.KeyCode.Space) or UIS:IsKeyDown(Enum.KeyCode.E) then vert += 1 end
+        if UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.Q) then vert -= 1 end
+    end
+    if flyUpHeld then vert += 1 end
+    if flyDownHeld then vert -= 1 end
+    vert = math.clamp(vert, -1, 1)
+
+    flyBV.Velocity = dir * flySpeed + Vector3.new(0, vert * flySpeed, 0)
+    flyBG.CFrame = CFrame.new(root.Position, root.Position + flatLook)
+end)
+
+Hub:Connect(LocalPlayer.CharacterAdded, function()
+    flyBV, flyBG = nil, nil -- alte Objekte sind mit dem Charakter weg
+    if flyOn then
+        task.wait(0.6)
+        if flyOn then startFly() end
+    end
+end)
+
 -- Gravity (gilt global für den Server, wirkt sich also auf alle aus)
 local DEFAULT_GRAVITY = Workspace.Gravity
 local gravityOn = false
@@ -925,6 +1057,8 @@ end)
 -- Destroy / Start
 --------------------------------------------------------------------
 function Hub:Destroy()
+    flyOn = false
+    if self._flyStop then pcall(self._flyStop) end
     for name in pairs(self.Modules) do self:UnloadModule(name) end
     for _, c in ipairs(self._conns) do pcall(function() c:Disconnect() end) end
     table.clear(self._conns)
