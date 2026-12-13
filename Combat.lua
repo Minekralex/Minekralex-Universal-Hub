@@ -1,22 +1,12 @@
-local Movement = {}
+local Combat = {}
+Combat.Name = "Combat"            -- optional, sonst der Dateiname
 
-Movement.Name = "Movement"
-
-function Movement.Init(UI)
-    local Tab = UI:CreateTab({
-        Name = "Movement",
-        Icon = "◇"
-    })
-
-    local Section = Tab:CreateSection("Settings")
-
-    Section:CreateToggle({
-        Name = "Example",
-        Default = false,
-        Callback = function(value)
-            print(value)
-        end
-    })
+function Combat.Init(Hub)         -- Init, Load oder Build werden erkannt
+    local tab = Hub:CreateTab("Combat")
+    tab:AddSection("Allgemein")
+    tab:AddToggle("Aktiv", false, function(state) end)
+    tab:AddSlider("Reichweite", 5, 50, 15, function(v) end)
 end
 
-return Movement
+function Combat.Unload() end      -- optional
+return Combat
