@@ -7,24 +7,48 @@ function Combat.Init(Hub)
     local UIS        = game:GetService("UserInputService")
     local Player     = Players.LocalPlayer
 
-    local HOLD   = "Halten (RMB / Button)"
-    local ALWAYS = "Immer"
+    local HOLD, ALWAYS = "Halten (RMB / Button)", "Immer"
+    local PRIO_CENTER, PRIO_DIST, PRIO_HP = "Nächste zur Mitte", "Nächste Distanz", "Niedrigste HP"
+    local FIRE_TOOL, FIRE_CLICK, FIRE_BOTH = "Tool:Activate", "mouse1click", "Beides"
+    local PART_LIST = {"Head", "UpperTorso", "Torso", "HumanoidRootPart", "LowerTorso"}
 
     local S = {
+        -- Aimbot
         Aim = false, AimMode = UIS.TouchEnabled and ALWAYS or HOLD,
-        Part = "Head", Fov = 150, ShowFov = true, Smooth = 4,
-        TeamCheck = true, WallCheck = true, MaxDist = 500,
+        Part = "Head", Priority = PRIO_CENTER,
+        Fov = 150, ShowFov = true, Smooth = 4, Predict = 0,
+        MaxDist = 500, OnlyInView = true, Sticky = false,
+        TeamCheck = true, WallCheck = true,
+        IgnoreFriends = false, IgnoreFF = true,
 
-        Rage = false, RageFire = true, RageRate = 8, RageWall = true,
+        -- Rage
+        Rage = false, RageWall = true, RageFire = true, RageRate = 10,
 
+        -- Autoshoot
+        Auto = false, AutoRadius = 40, AutoDelay = 0, AutoRate = 8,
+        AutoNeedsAim = false, FireMethod = FIRE_TOOL, AutoEquip = false,
+
+        -- Visuals
+        Mark = true, Snapline = false,
+
+        -- Fling
         Fling = false, FlingPower = 10000, AnimId = "",
-        AntiFling = false,
+        FlingProx = false, FlingRange = 15,
+
+        -- Sonstiges
+        Spin = false, SpinSpeed = 30, AntiFling = false,
     }
 
     local aimHeld = false
-    local lastFire = 0
-    local flingGen = 0
-    local flingTrack = nil
+    local lastShot, acquiredAt = 0, nil
+    local stickyPlr = nil
+    local randName, randAt = "Head", 0
+    local flingGen, flingTrack = 0, nil
+    local ignoreSet = {}
+    local friendCache = {}
+    local labelAcc = 0
+    local origAutoRotate = nil
+    local aimToggle, rageToggle, targetLabel
 
     local function getChar() return Player.Character end
     local function getRoot()
@@ -37,10 +61,61 @@ function Combat.Init(Hub)
     end
 
     ------------------------------------------------------------
-    -- Ziel-Suche
+    -- Filter
+    ------------------------------------------------------------
+    local function IsFriend(plr)
+        local cached = friendCache[plr.UserId]
+        if cached ~= nil then return cached end
+        friendCache[plr.UserId] = false
+        task.spawn(function()
+            local ok, res = pcall(function() return Player:IsFriendsWith(plr.UserId) end)
+            if ok then friendCache[plr.UserId] = res and true or false end
+        end)
+        return false
+    end
+
+    local function PassFilters(plr, char)
+        if plr == Player then return false end
+        if S.TeamCheck and plr.Team ~= nil and plr.Team == Player.Team then return false end
+        if S.IgnoreFriends and IsFriend(plr) then return false end
+        if ignoreSet[plr.Name:lower()] or ignoreSet[plr.DisplayName:lower()] then return false end
+        if S.IgnoreFF and char:FindFirstChildOfClass("ForceField") then return false end
+        return true
+    end
+
+    ------------------------------------------------------------
+    -- Zielteil + Sichtprüfung + Zielsuche
     ------------------------------------------------------------
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+    local function ResolvePart(char, cam, center)
+        local v = S.Part
+        if v == "Zufällig" then
+            local now = os.clock()
+            if now - randAt > 0.4 then
+                randAt = now
+                randName = PART_LIST[math.random(#PART_LIST)]
+            end
+            local p = char:FindFirstChild(randName)
+            if p then return p end
+        elseif v == "Nächster Teil" then
+            local best, bd
+            for _, n in ipairs(PART_LIST) do
+                local p = char:FindFirstChild(n)
+                if p then
+                    local sp = cam:WorldToViewportPoint(p.Position)
+                    local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                    if not bd or d < bd then best, bd = p, d end
+                end
+            end
+            if best then return best end
+        else
+            local p = char:FindFirstChild(v)
+            if p then return p end
+        end
+        return char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart")
+    end
 
     local function Visible(cam, part, char)
         rayParams.FilterDescendantsInstances = {getChar()}
@@ -49,58 +124,104 @@ function Combat.Init(Hub)
         return hit == nil or hit.Instance:IsDescendantOf(char)
     end
 
-    -- byScreen=true: nächstes Ziel zur Bildschirmmitte (innerhalb FOV), sonst nächstes im Raum
-    local function GetTarget(byScreen, wallCheck)
+    -- opts: fov (Pixelradius oder nil), wall (bool), noSticky (bool)
+    local function Evaluate(plr, cam, center, myRoot, opts)
+        local char = plr.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 or not PassFilters(plr, char) then return nil end
+        local part = ResolvePart(char, cam, center)
+        if not part then return nil end
+
+        local worldDist = (part.Position - myRoot.Position).Magnitude
+        if worldDist > S.MaxDist then return nil end
+
+        local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+        if (S.OnlyInView or opts.fov) and not onScreen then return nil end
+
+        local screenDist = onScreen and (Vector2.new(sp.X, sp.Y) - center).Magnitude or (1e5 + worldDist)
+        if opts.fov and screenDist > opts.fov then return nil end
+        if opts.wall and not Visible(cam, part, char) then return nil end
+
+        local score
+        if S.Priority == PRIO_DIST then score = worldDist
+        elseif S.Priority == PRIO_HP then score = hum.Health
+        else score = screenDist end
+        return part, score
+    end
+
+    local function GetTarget(opts)
         local cam = workspace.CurrentCamera
         local myRoot = getRoot()
         if not cam or not myRoot then return nil end
         local vp = cam.ViewportSize
         local center = Vector2.new(vp.X / 2, vp.Y / 2)
 
-        local best, bestScore = nil, math.huge
+        if S.Sticky and not opts.noSticky and stickyPlr and stickyPlr.Parent then
+            local part = Evaluate(stickyPlr, cam, center, myRoot, {wall = opts.wall})
+            if part then return part, stickyPlr end
+        end
+        stickyPlr = nil
+
+        local bestPart, bestPlr, bestScore = nil, nil, math.huge
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= Player then
-                local skip = S.TeamCheck and plr.Team ~= nil and plr.Team == Player.Team
-                local char = plr.Character
-                local hum = char and char:FindFirstChildOfClass("Humanoid")
-                local part = char and (char:FindFirstChild(S.Part) or char:FindFirstChild("HumanoidRootPart"))
-                if not skip and hum and hum.Health > 0 and part then
-                    local worldDist = (part.Position - myRoot.Position).Magnitude
-                    if worldDist <= S.MaxDist then
-                        local score
-                        if byScreen then
-                            local p, onScreen = cam:WorldToViewportPoint(part.Position)
-                            if onScreen then
-                                local d = (Vector2.new(p.X, p.Y) - center).Magnitude
-                                if d <= S.Fov then score = d end
-                            end
-                        else
-                            score = worldDist
-                        end
-                        if score and score < bestScore and (not wallCheck or Visible(cam, part, char)) then
-                            best, bestScore = part, score
-                        end
-                    end
+                local part, score = Evaluate(plr, cam, center, myRoot, opts)
+                if part and score < bestScore then
+                    bestPart, bestPlr, bestScore = part, plr, score
                 end
             end
         end
-        return best
+        if bestPlr and S.Sticky and not opts.noSticky then stickyPlr = bestPlr end
+        return bestPart, bestPlr
     end
 
     ------------------------------------------------------------
-    -- FOV-Kreis + Touch-Button
+    -- Schießen
+    ------------------------------------------------------------
+    local function Fire()
+        local char, hum = getChar(), getHum()
+        if not char or not hum then return end
+        local tool = char:FindFirstChildOfClass("Tool")
+        if not tool and S.AutoEquip then
+            local bp = Player:FindFirstChildOfClass("Backpack")
+            local t = bp and bp:FindFirstChildOfClass("Tool")
+            if t then pcall(function() hum:EquipTool(t) end) end
+            return
+        end
+        if (S.FireMethod == FIRE_TOOL or S.FireMethod == FIRE_BOTH) and tool then
+            pcall(function() tool:Activate() end)
+        end
+        if (S.FireMethod == FIRE_CLICK or S.FireMethod == FIRE_BOTH) and type(mouse1click) == "function" then
+            pcall(mouse1click)
+        end
+    end
+
+    ------------------------------------------------------------
+    -- Visuals: FOV-Kreis, Highlight, Snapline, Touch-Button
     ------------------------------------------------------------
     local Circle = Instance.new("Frame")
-    Circle.Name = "CombatFov"
     Circle.AnchorPoint = Vector2.new(0.5, 0.5)
     Circle.Position = UDim2.fromScale(0.5, 0.5)
     Circle.BackgroundTransparency = 1
     Circle.Visible = false
     Circle.Parent = Hub.Gui
     Instance.new("UICorner", Circle).CornerRadius = UDim.new(1, 0)
-    local stroke = Instance.new("UIStroke", Circle)
-    stroke.Color = Color3.fromRGB(84, 200, 110)
-    stroke.Thickness = 1.5
+    local cs = Instance.new("UIStroke", Circle)
+    cs.Color = Color3.fromRGB(84, 200, 110)
+    cs.Thickness = 1.5
+
+    local Line = Instance.new("Frame")
+    Line.AnchorPoint = Vector2.new(0.5, 0.5)
+    Line.BackgroundColor3 = Color3.fromRGB(255, 80, 80)
+    Line.BorderSizePixel = 0
+    Line.Visible = false
+    Line.Parent = Hub.Gui
+
+    local Mark = Instance.new("Highlight")
+    Mark.FillColor = Color3.fromRGB(255, 80, 80)
+    Mark.FillTransparency = 0.6
+    Mark.OutlineColor = Color3.fromRGB(255, 80, 80)
+    Mark.Parent = workspace.Terrain
 
     local function UpdateCircle()
         Circle.Size = UDim2.fromOffset(S.Fov * 2, S.Fov * 2)
@@ -130,9 +251,15 @@ function Combat.Init(Hub)
         AimBtn.BackgroundColor3 = aimHeld and Color3.fromRGB(84, 200, 110) or Color3.fromRGB(40, 42, 56)
     end)
 
+    local aimKey, rageKey
     Hub:Connect(UIS.InputBegan, function(i, gpe)
-        if not gpe and i.UserInputType == Enum.UserInputType.MouseButton2 and S.AimMode == HOLD then
+        if gpe then return end
+        if i.UserInputType == Enum.UserInputType.MouseButton2 and S.AimMode == HOLD then
             aimHeld = true
+        end
+        if i.UserInputType == Enum.UserInputType.Keyboard and not UIS:GetFocusedTextBox() then
+            if aimKey and i.KeyCode == aimKey and aimToggle then aimToggle:Set(not aimToggle:Get()) end
+            if rageKey and i.KeyCode == rageKey and rageToggle then rageToggle:Set(not rageToggle:Get()) end
         end
     end)
     Hub:Connect(UIS.InputEnded, function(i)
@@ -142,36 +269,114 @@ function Combat.Init(Hub)
     end)
 
     ------------------------------------------------------------
-    -- Aim / Rage Loop
+    -- Haupt-Loop
     ------------------------------------------------------------
-    Hub:Connect(RunService.RenderStepped, function()
+    Hub:Connect(RunService.RenderStepped, function(dt)
         local cam = workspace.CurrentCamera
         if not cam then return end
 
+        local aimActive = S.Aim and (S.AimMode == ALWAYS or aimHeld)
+        local part, plr
+
         if S.Rage then
-            local target = GetTarget(false, S.RageWall)
-            if target then
-                cam.CFrame = CFrame.lookAt(cam.CFrame.Position, target.Position)
-                if S.RageFire then
-                    local now = os.clock()
-                    if now - lastFire >= 1 / S.RageRate then
-                        lastFire = now
-                        local tool = getChar() and getChar():FindFirstChildOfClass("Tool")
-                        if tool then pcall(function() tool:Activate() end) end
-                    end
+            part, plr = GetTarget({wall = S.RageWall})
+        elseif aimActive then
+            part, plr = GetTarget({fov = S.Fov, wall = S.WallCheck})
+        end
+
+        if part then
+            local aimPos = part.Position + part.AssemblyLinearVelocity * S.Predict
+            local goal = CFrame.lookAt(cam.CFrame.Position, aimPos)
+            local alpha = S.Rage and 1 or (1 / math.max(S.Smooth, 1))
+            cam.CFrame = cam.CFrame:Lerp(goal, alpha)
+
+            if S.Rage and S.RageFire then
+                local now = os.clock()
+                if now - lastShot >= 1 / S.RageRate then
+                    lastShot = now
+                    Fire()
                 end
             end
-        elseif S.Aim and (S.AimMode == ALWAYS or aimHeld) then
-            local target = GetTarget(true, S.WallCheck)
-            if target then
-                local goal = CFrame.lookAt(cam.CFrame.Position, target.Position)
-                cam.CFrame = cam.CFrame:Lerp(goal, 1 / math.max(S.Smooth, 1))
+        end
+
+        -- Autoshoot (Triggerbot)
+        if S.Auto and (not S.AutoNeedsAim or aimActive or S.Rage) then
+            local tpart = GetTarget({fov = S.AutoRadius, wall = true, noSticky = true})
+            if tpart then
+                local now = os.clock()
+                acquiredAt = acquiredAt or now
+                if now - acquiredAt >= S.AutoDelay / 1000 and now - lastShot >= 1 / S.AutoRate then
+                    lastShot = now
+                    Fire()
+                end
+            else
+                acquiredAt = nil
+            end
+        else
+            acquiredAt = nil
+        end
+
+        -- Markierung + Snapline
+        local showMark = part ~= nil and S.Mark
+        Mark.Adornee = showMark and plr.Character or nil
+        Mark.Enabled = showMark
+
+        if part and S.Snapline then
+            local sp, on = cam:WorldToViewportPoint(part.Position)
+            if on then
+                local vp = cam.ViewportSize
+                local a = Vector2.new(vp.X / 2, vp.Y)
+                local b = Vector2.new(sp.X, sp.Y)
+                local d = b - a
+                Line.Size = UDim2.fromOffset(d.Magnitude, 2)
+                Line.Position = UDim2.fromOffset((a.X + b.X) / 2, (a.Y + b.Y) / 2)
+                Line.Rotation = math.deg(math.atan2(d.Y, d.X))
+                Line.Visible = true
+            else
+                Line.Visible = false
+            end
+        else
+            Line.Visible = false
+        end
+
+        -- Ziel-Info
+        labelAcc += dt
+        if labelAcc >= 0.2 and targetLabel then
+            labelAcc = 0
+            if part and plr then
+                local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+                local root = getRoot()
+                local dist = root and math.floor((part.Position - root.Position).Magnitude) or 0
+                targetLabel:Set(("Ziel: %s | HP %d | %d Studs"):format(
+                    plr.DisplayName, hum and math.floor(hum.Health) or 0, dist))
+            else
+                targetLabel:Set("Ziel: –")
             end
         end
     end)
 
     ------------------------------------------------------------
-    -- Walk-Fling (+ optionale Animation)
+    -- Spinbot + Selbstschutz
+    ------------------------------------------------------------
+    Hub:Connect(RunService.Heartbeat, function()
+        if S.Spin then
+            local root = getRoot()
+            if root then root.CFrame = root.CFrame * CFrame.Angles(0, math.rad(S.SpinSpeed), 0) end
+        end
+    end)
+
+    Hub:Connect(RunService.Stepped, function()
+        if not S.AntiFling or S.Fling then return end
+        local root = getRoot()
+        if root and (root.AssemblyAngularVelocity.Magnitude > 100
+            or root.AssemblyLinearVelocity.Magnitude > 300) then
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+        end
+    end)
+
+    ------------------------------------------------------------
+    -- Walk-Fling
     ------------------------------------------------------------
     local function StopAnim()
         if flingTrack then
@@ -197,6 +402,16 @@ function Combat.Init(Hub)
         end
     end
 
+    local function SomeoneNear(root)
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= Player and plr.Character then
+                local r = plr.Character:FindFirstChild("HumanoidRootPart")
+                if r and (r.Position - root.Position).Magnitude <= S.FlingRange then return true end
+            end
+        end
+        return false
+    end
+
     local function StopFling()
         flingGen += 1
         S.Fling = false
@@ -215,9 +430,8 @@ function Combat.Init(Hub)
         task.spawn(function()
             while S.Fling and gen == flingGen do
                 local root = getRoot()
-                if root then
+                if root and (not S.FlingProx or SomeoneNear(root)) then
                     local vel = root.AssemblyLinearVelocity
-                    -- Kurzer Geschwindigkeits-Spike pro Physik-Frame, danach sofort zurück
                     root.AssemblyLinearVelocity = vel * S.FlingPower + Vector3.new(0, S.FlingPower, 0)
                     RunService.RenderStepped:Wait()
                     if root.Parent then root.AssemblyLinearVelocity = vel end
@@ -234,22 +448,11 @@ function Combat.Init(Hub)
         end
     end)
 
-    ------------------------------------------------------------
-    -- Selbstschutz
-    ------------------------------------------------------------
-    Hub:Connect(RunService.Stepped, function()
-        if not S.AntiFling or S.Fling then return end
-        local root = getRoot()
-        if not root then return end
-        if root.AssemblyAngularVelocity.Magnitude > 100 or root.AssemblyLinearVelocity.Magnitude > 300 then
-            root.AssemblyLinearVelocity = Vector3.zero
-            root.AssemblyAngularVelocity = Vector3.zero
-        end
-    end)
-
     Hub:OnUnload(function()
         StopFling()
         Circle:Destroy()
+        Line:Destroy()
+        Mark:Destroy()
         AimBtn:Destroy()
     end)
 
@@ -258,52 +461,91 @@ function Combat.Init(Hub)
     ------------------------------------------------------------
     local tab = Hub:CreateTab("Combat")
 
+    tab:AddSection("Status")
+    targetLabel = tab:AddLabel("Ziel: –")
+
     tab:AddSection("Aimbot")
-    tab:AddToggle("Aimbot", false, function(v)
+    aimToggle = tab:AddToggle("Aimbot", false, function(v)
         S.Aim = v
         if not v then aimHeld = false end
         UpdateCircle(); UpdateBtn()
     end)
     tab:AddDropdown("Aktivierung", {HOLD, ALWAYS}, S.AimMode, function(v)
-        S.AimMode = v
-        aimHeld = false
-        UpdateBtn()
+        S.AimMode = v; aimHeld = false; UpdateBtn()
     end)
-    tab:AddDropdown("Zielteil", {"Head", "HumanoidRootPart", "UpperTorso", "Torso"}, S.Part, function(v) S.Part = v end)
-    tab:AddSlider("FOV-Radius", 30, 600, S.Fov, function(v) S.Fov = v; UpdateCircle() end, 5)
+    tab:AddToggle("Nur im Sichtfeld (On-Screen)", true, function(v) S.OnlyInView = v end)
+    tab:AddDropdown("Zielteil", {"Head", "UpperTorso", "Torso", "HumanoidRootPart", "Nächster Teil", "Zufällig"},
+        S.Part, function(v) S.Part = v end)
+    tab:AddDropdown("Priorität", {PRIO_CENTER, PRIO_DIST, PRIO_HP}, S.Priority, function(v) S.Priority = v end)
+    tab:AddSlider("FOV-Radius", 30, 800, S.Fov, function(v) S.Fov = v; UpdateCircle() end, 5)
     tab:AddToggle("FOV-Kreis anzeigen", true, function(v) S.ShowFov = v; UpdateCircle() end)
     tab:AddSlider("Smoothing (1 = Snap)", 1, 20, S.Smooth, function(v) S.Smooth = v end, 1)
-    tab:AddSlider("Max. Distanz", 50, 2000, S.MaxDist, function(v) S.MaxDist = v end, 50)
-    tab:AddToggle("Team-Check", true, function(v) S.TeamCheck = v end)
+    tab:AddSlider("Prediction (s)", 0, 0.5, S.Predict, function(v) S.Predict = v end, 0.01)
+    tab:AddSlider("Max. Distanz", 50, 3000, S.MaxDist, function(v) S.MaxDist = v end, 50)
+    tab:AddToggle("Sticky Target (Ziel behalten)", false, function(v) S.Sticky = v; stickyPlr = nil end)
     tab:AddToggle("Wall-Check", true, function(v) S.WallCheck = v end)
 
-    tab:AddSection("Rage")
-    tab:AddToggle("Rage-Modus", false, function(v)
-        S.Rage = v
-        UpdateCircle()
+    tab:AddSection("Filter")
+    tab:AddToggle("Team ignorieren", true, function(v) S.TeamCheck = v end)
+    tab:AddToggle("Freunde ignorieren", false, function(v) S.IgnoreFriends = v end)
+    tab:AddToggle("Spieler mit ForceField ignorieren", true, function(v) S.IgnoreFF = v end)
+    tab:AddTextbox("Ignorieren (Namen)", "name1, name2", function(t)
+        ignoreSet = {}
+        for w in tostring(t):gmatch("[^,%s]+") do ignoreSet[w:lower()] = true end
     end)
-    tab:AddToggle("Auto-Fire (Tool:Activate)", true, function(v) S.RageFire = v end)
+
+    tab:AddSection("Rage")
+    rageToggle = tab:AddToggle("Rage-Modus", false, function(v) S.Rage = v; UpdateCircle() end)
+    tab:AddToggle("Auto-Fire", true, function(v) S.RageFire = v end)
     tab:AddSlider("Schüsse pro Sekunde", 1, 30, S.RageRate, function(v) S.RageRate = v end, 1)
     tab:AddToggle("Wall-Check (Rage)", true, function(v) S.RageWall = v end)
-    tab:AddLabel("Rage zielt auf den nächsten Spieler im Raum, ohne FOV und ohne Smoothing.")
+    tab:AddLabel("Rage: Snap auf das nächste Ziel, ohne FOV und ohne Smoothing.")
+
+    tab:AddSection("Autoshoot")
+    tab:AddToggle("Autoshoot (Triggerbot)", false, function(v) S.Auto = v; acquiredAt = nil end)
+    tab:AddSlider("Trigger-Radius (px)", 5, 300, S.AutoRadius, function(v) S.AutoRadius = v end, 5)
+    tab:AddSlider("Reaktionszeit (ms)", 0, 500, S.AutoDelay, function(v) S.AutoDelay = v end, 10)
+    tab:AddSlider("Schussrate (pro s)", 1, 30, S.AutoRate, function(v) S.AutoRate = v end, 1)
+    tab:AddToggle("Nur wenn Aim aktiv", false, function(v) S.AutoNeedsAim = v end)
+    tab:AddDropdown("Feuer-Methode", {FIRE_TOOL, FIRE_CLICK, FIRE_BOTH}, S.FireMethod, function(v) S.FireMethod = v end)
+    tab:AddToggle("Tool automatisch ausrüsten", false, function(v) S.AutoEquip = v end)
+
+    tab:AddSection("Visuals")
+    tab:AddToggle("Ziel markieren", true, function(v) S.Mark = v end)
+    tab:AddToggle("Snapline zum Ziel", false, function(v) S.Snapline = v end)
+
+    tab:AddSection("Tasten (PC)")
+    tab:AddTextbox("Aimbot-Taste", "z.B. Q", function(t)
+        local ok, k = pcall(function() return Enum.KeyCode[tostring(t):upper()] end)
+        aimKey = ok and k or nil
+    end)
+    tab:AddTextbox("Rage-Taste", "z.B. R", function(t)
+        local ok, k = pcall(function() return Enum.KeyCode[tostring(t):upper()] end)
+        rageKey = ok and k or nil
+    end)
 
     tab:AddSection("Fling")
     tab:AddToggle("Walk-Fling", false, function(v)
-        if v then
-            S.Fling = true
-            StartFling()
-        else
-            StopFling()
-        end
+        if v then S.Fling = true; StartFling() else StopFling() end
     end)
     tab:AddSlider("Stärke", 1000, 100000, S.FlingPower, function(v) S.FlingPower = v end, 1000)
+    tab:AddToggle("Nur wenn Spieler in der Nähe", false, function(v) S.FlingProx = v end)
+    tab:AddSlider("Nähe-Radius (Studs)", 5, 60, S.FlingRange, function(v) S.FlingRange = v end, 1)
     tab:AddTextbox("Animation-ID (optional)", "z.B. 133566007754001", function(t)
         S.AnimId = tostring(t or "")
         if S.Fling then PlayAnim() end
     end)
-    tab:AddLabel("Du flingst Spieler, die du berührst. Mit der Animation sieht es wie ein Emote-Fling aus.")
 
-    tab:AddSection("Schutz")
+    tab:AddSection("Sonstiges")
+    tab:AddToggle("Spinbot", false, function(v)
+        S.Spin = v
+        local hum = getHum()
+        if hum then
+            if v then origAutoRotate = hum.AutoRotate; hum.AutoRotate = false
+            elseif origAutoRotate ~= nil then hum.AutoRotate = origAutoRotate end
+        end
+    end)
+    tab:AddSlider("Spin-Speed (°/Frame)", 5, 90, S.SpinSpeed, function(v) S.SpinSpeed = v end, 1)
     tab:AddToggle("Anti-Fling (selbst)", false, function(v) S.AntiFling = v end)
 end
 
