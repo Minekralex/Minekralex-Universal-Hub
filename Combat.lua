@@ -27,7 +27,7 @@ function Combat.Init(Hub)
 
         -- Autoshoot
         Auto = false, AutoRadius = 40, AutoDelay = 0, AutoRate = 8,
-        AutoNeedsAim = false, FireMethod = FIRE_TOOL, AutoEquip = false,
+        AutoNeedsAim = false, FireMethod = FIRE_CLICK, AutoEquip = false,
 
         -- Visuals
         Mark = true, Snapline = false,
@@ -656,6 +656,216 @@ function Combat.Init(Hub)
     end)
 
     ------------------------------------------------------------
+    -- Auto-Dodge (Projektile + optional Nahkampf)
+    ------------------------------------------------------------
+    local DODGE_STEP, DODGE_DASH, DODGE_JUMP = "Sidestep (Teleport)", "Dash (Velocity)", "Sprung"
+    S.Dodge, S.DodgeMode = false, DODGE_STEP
+    S.DodgeRange, S.DodgeMinSpeed, S.DodgeHitRadius = 45, 40, 6
+    S.DodgeDist, S.DodgeCd = 8, 0.35
+    S.DodgeMelee, S.DodgeMeleeRange = false, 12
+
+    local lastDodge, dodgeCount, dodgeAcc = 0, 0, 0
+    local dodgeLabel
+    local overlap = OverlapParams.new()
+    overlap.FilterType = Enum.RaycastFilterType.Exclude
+
+    local function PathClear(root, dir, dist)
+        rayParams.FilterDescendantsInstances = {getChar()}
+        return workspace:Raycast(root.Position, dir * (dist + 2), rayParams) == nil
+    end
+
+    local function DoDodge(dir)
+        local root, hum = getRoot(), getHum()
+        if not root or not hum then return end
+        dir = Vector3.new(dir.X, 0, dir.Z)
+        if dir.Magnitude < 0.01 then return end
+        dir = dir.Unit
+
+        local mode = S.DodgeMode
+        if mode ~= DODGE_JUMP then
+            if not PathClear(root, dir, S.DodgeDist) then dir = -dir end
+            if not PathClear(root, dir, S.DodgeDist) then mode = DODGE_JUMP end
+        end
+
+        if mode == DODGE_STEP then
+            root.CFrame = root.CFrame + dir * S.DodgeDist
+        elseif mode == DODGE_DASH then
+            local v = root.AssemblyLinearVelocity
+            root.AssemblyLinearVelocity = Vector3.new(dir.X * S.DodgeDist * 10, v.Y, dir.Z * S.DodgeDist * 10)
+        else
+            pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+        end
+
+        dodgeCount += 1
+        if dodgeLabel then dodgeLabel:Set("Ausweichmanöver: " .. dodgeCount) end
+    end
+
+    -- Sucht fliegende, ungeankerte Teile, die in Kürze nahe an dir vorbeikommen
+    local function FindProjectileThreat(root)
+        overlap.FilterDescendantsInstances = {getChar()}
+        local pos = root.Position
+        local bestT, bestDir = math.huge, nil
+        for _, p in ipairs(workspace:GetPartBoundsInRadius(pos, S.DodgeRange, overlap)) do
+            if not p.Anchored then
+                local v = p.AssemblyLinearVelocity
+                local speed = v.Magnitude
+                if speed >= S.DodgeMinSpeed then
+                    local m = p:FindFirstAncestorOfClass("Model")
+                    if not (m and m:FindFirstChildOfClass("Humanoid")) then -- Charakterteile ignorieren
+                        local t = (pos - p.Position):Dot(v) / (speed * speed)
+                        if t > 0 and t < 1.2 and t < bestT then
+                            local closest = (p.Position + v * t) - pos
+                            if closest.Magnitude <= S.DodgeHitRadius + p.Size.Magnitude / 4 then
+                                local perp = v.Unit:Cross(Vector3.yAxis)
+                                if perp.Magnitude > 0.01 then
+                                    if perp:Dot(-closest) < 0 then perp = -perp end
+                                    bestT, bestDir = t, perp
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return bestDir
+    end
+
+    -- Gegner mit Tool in Reichweite: Schritt zur Seite und weg vom Gegner
+    local function FindMeleeThreat(root)
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local char = plr.Character
+            if plr ~= Player and char and char:FindFirstChildOfClass("Tool") and PassFilters(plr, char) then
+                local r = char:FindFirstChild("HumanoidRootPart")
+                if r then
+                    local away = root.Position - r.Position
+                    if away.Magnitude <= S.DodgeMeleeRange then
+                        away = Vector3.new(away.X, 0, away.Z)
+                        if away.Magnitude > 0.01 then
+                            local side = away.Unit:Cross(Vector3.yAxis) * (math.random() < 0.5 and 1 or -1)
+                            return away.Unit + side * 0.8
+                        end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
+    -- Blickwinkel-Modus: weicht aus, sobald ein Gegner mit seiner Blicklinie auf dich zielt
+    S.DodgeAim, S.AimTolerance, S.AimRange = true, 5, 800
+    S.AimNeedTool, S.AimLos = false, true
+    local aimLabel, lastAimName = nil, nil
+
+    local function SetAimLabel(name)
+        if name ~= lastAimName then
+            lastAimName = name
+            if aimLabel then
+                aimLabel:Set(name and ("Anvisiert von: " .. name) or "Anvisiert von: –")
+            end
+        end
+    end
+
+    local function FindAimThreat(root)
+        local myPos, myChar = root.Position, getChar()
+        local bestDir, bestName, bestMiss = nil, nil, math.huge
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local char = plr.Character
+            if plr ~= Player and char and PassFilters(plr, char) then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+                if hum and hum.Health > 0 and head
+                    and (not S.AimNeedTool or char:FindFirstChildOfClass("Tool")) then
+                    local origin = head.Position
+                    local look = head.CFrame.LookVector
+                    local toMe = myPos - origin
+                    local dist = toMe.Magnitude
+                    if dist > 1 and dist <= S.AimRange then
+                        local proj = toMe:Dot(look)
+                        if proj > 0 then
+                            local offset = toMe - look * proj -- Abstand deiner Position zur Blicklinie
+                            local miss = offset.Magnitude
+                            if miss <= S.AimTolerance and miss < bestMiss then
+                                local visible = true
+                                if S.AimLos then
+                                    rayParams.FilterDescendantsInstances = {char}
+                                    local hit = workspace:Raycast(origin, toMe, rayParams)
+                                    visible = hit == nil or (myChar ~= nil and hit.Instance:IsDescendantOf(myChar))
+                                end
+                                if visible then
+                                    -- weg von der Blicklinie; bei Mittelpunkt-Treffer zufällige Seite
+                                    local dir = Vector3.new(offset.X, 0, offset.Z)
+                                    if miss < 0.5 or dir.Magnitude < 0.1 then
+                                        dir = look:Cross(Vector3.yAxis) * (math.random() < 0.5 and 1 or -1)
+                                    end
+                                    bestDir, bestName, bestMiss = dir, plr.DisplayName, miss
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        SetAimLabel(bestName)
+        return bestDir
+    end
+
+    Hub:Connect(RunService.Heartbeat, function(dt)
+        if not (S.Dodge or S.DodgeAim) then SetAimLabel(nil) return end
+        dodgeAcc += dt
+        if dodgeAcc < 0.05 then return end
+        dodgeAcc = 0
+        local root, hum = getRoot(), getHum()
+        if not root or not hum or hum.Health <= 0 then return end
+        local now = os.clock()
+        if now - lastDodge < S.DodgeCd then return end
+
+        local dir
+        if S.Dodge then
+            dir = FindProjectileThreat(root)
+            if not dir and S.DodgeMelee then dir = FindMeleeThreat(root) end
+        end
+        if not dir and S.DodgeAim then dir = FindAimThreat(root) end
+        if dir then
+            lastDodge = now
+            DoDodge(dir)
+        end
+    end)
+
+    ------------------------------------------------------------
+    -- Godmode (clientseitig: Health ständig auffüllen, Todes-Zustände sperren)
+    ------------------------------------------------------------
+    S.God = false
+
+    local function ApplyGodStates(hum, enabled)
+        pcall(function()
+            hum:SetStateEnabled(Enum.HumanoidStateType.Dead, enabled)
+            hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, enabled)
+            hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, enabled)
+        end)
+    end
+
+    local function SetGod(v)
+        S.God = v and true or false
+        local hum = getHum()
+        if hum then ApplyGodStates(hum, not S.God) end
+    end
+
+    Hub:Connect(RunService.Heartbeat, function()
+        if not S.God then return end
+        local hum = getHum()
+        if hum and hum.Health > 0 and hum.Health < hum.MaxHealth then
+            hum.Health = hum.MaxHealth
+        end
+    end)
+
+    Hub:Connect(Player.CharacterAdded, function(char)
+        if S.God then
+            local hum = char:WaitForChild("Humanoid", 10)
+            if hum and S.God then ApplyGodStates(hum, false) end
+        end
+    end)
+
+    ------------------------------------------------------------
     -- Hitbox-Erweiterung (lokal, Filter gelten auch hier)
     ------------------------------------------------------------
     local hitOrig = {}
@@ -762,6 +972,9 @@ function Combat.Init(Hub)
 
     Hub:OnUnload(function()
         StopFling()
+        S.God = false
+        local gh = getHum()
+        if gh then ApplyGodStates(gh, true) end
         RestoreHitboxes()
         RestoreReach()
         Circle:Destroy()
@@ -863,6 +1076,7 @@ function Combat.Init(Hub)
     end)
     tab:AddSlider("Spin-Speed (°/Frame)", 5, 90, S.SpinSpeed, function(v) S.SpinSpeed = v end, 1)
     tab:AddToggle("Anti-Fling (selbst)", false, function(v) S.AntiFling = v end)
+    tab:AddToggle("Godmode (clientseitig)", true, SetGod)
 
     tab:AddSection("Hitbox-Erweiterung")
     tab:AddToggle("Hitbox Expander", false, function(v)
@@ -922,6 +1136,30 @@ function Combat.Init(Hub)
         Hub:Notify("Klick-Position gelöscht", 2)
     end)
     tab:AddLabel("Gilt für Autoshoot und Rage, wenn die Feuer-Methode mouse1click oder Beides ist.")
+
+    tab:AddSection("Auto-Dodge")
+    tab:AddToggle("Auto-Dodge", true, function(v) S.Dodge = v end)
+    tab:AddDropdown("Ausweich-Art", {DODGE_STEP, DODGE_DASH, DODGE_JUMP}, S.DodgeMode, function(v) S.DodgeMode = v end)
+    tab:AddSlider("Erkennungs-Radius", 10, 100, S.DodgeRange, function(v) S.DodgeRange = v end, 1)
+    tab:AddSlider("Min. Projektil-Speed", 10, 300, S.DodgeMinSpeed, function(v) S.DodgeMinSpeed = v end, 5)
+    tab:AddSlider("Trefferradius", 2, 20, S.DodgeHitRadius, function(v) S.DodgeHitRadius = v end, 1)
+    tab:AddSlider("Ausweich-Distanz/Stärke", 3, 25, S.DodgeDist, function(v) S.DodgeDist = v end, 1)
+    tab:AddSlider("Cooldown (s)", 0.1, 2, S.DodgeCd, function(v) S.DodgeCd = v end, 0.05)
+    tab:AddToggle("Auch Nahkampf ausweichen", false, function(v) S.DodgeMelee = v end)
+    tab:AddSlider("Nahkampf-Reichweite", 4, 30, S.DodgeMeleeRange, function(v) S.DodgeMeleeRange = v end, 1)
+    dodgeLabel = tab:AddLabel("Ausweichmanöver: 0")
+
+    tab:AddSection("Blickwinkel-Dodge (vor dem Schuss)")
+    tab:AddToggle("Blickwinkel-Modus", true, function(v)
+        S.DodgeAim = v
+        if not v then SetAimLabel(nil) end
+    end)
+    tab:AddSlider("Toleranz zur Blicklinie (Studs)", 2, 15, S.AimTolerance, function(v) S.AimTolerance = v end, 1)
+    tab:AddSlider("Max. Gegner-Distanz", 20, 2000, S.AimRange, function(v) S.AimRange = v end, 10)
+    tab:AddToggle("Nur Gegner mit Tool", false, function(v) S.AimNeedTool = v end)
+    tab:AddToggle("Nur bei freier Sicht (Line of Sight)", true, function(v) S.AimLos = v end)
+    aimLabel = tab:AddLabel("Anvisiert von: –")
+    tab:AddLabel("Der Modus läuft auch ohne den Auto-Dodge-Schalter. Ausweich-Art, Distanz und Cooldown werden geteilt. Stelle die Distanz größer als die Toleranz ein.")
 end
 
 return Combat
