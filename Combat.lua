@@ -6,6 +6,7 @@ function Combat.Init(Hub)
     local RunService = game:GetService("RunService")
     local UIS        = game:GetService("UserInputService")
     local Player     = Players.LocalPlayer
+    local HttpService = game:GetService("HttpService")
 
     local HOLD, ALWAYS = "Halten (RMB / Button)", "Immer"
     local PRIO_CENTER, PRIO_DIST, PRIO_HP = "Nächste zur Mitte", "Nächste Distanz", "Niedrigste HP"
@@ -181,6 +182,207 @@ function Combat.Init(Hub)
     end
 
     ------------------------------------------------------------
+    -- Klick-Position (einmal wählen, wird gespeichert)
+    ------------------------------------------------------------
+    local SAVE_DIR   = "MinekralexHub"
+    local CLICK_FILE = SAVE_DIR .. "/combat_clickpos.json"
+    local clickPos   = nil -- {x, y} als Anteil der Bildschirmgröße (0..1)
+    local clickLabel
+    S.UseClickPos, S.ClickOffY = true, 0
+
+    local function hasFS()
+        return type(writefile) == "function" and type(readfile) == "function"
+            and type(isfile) == "function"
+    end
+
+    local function SaveClickPos()
+        if not hasFS() then return end
+        pcall(function()
+            if type(makefolder) == "function" and type(isfolder) == "function" and not isfolder(SAVE_DIR) then
+                makefolder(SAVE_DIR)
+            end
+            writefile(CLICK_FILE, HttpService:JSONEncode({
+                x = clickPos and clickPos.x, y = clickPos and clickPos.y,
+                use = S.UseClickPos, oy = S.ClickOffY,
+            }))
+        end)
+    end
+
+    local function LoadClickPos()
+        if not hasFS() then return end
+        local ok, data = pcall(function()
+            if isfile(CLICK_FILE) then return HttpService:JSONDecode(readfile(CLICK_FILE)) end
+        end)
+        if ok and type(data) == "table" then
+            if tonumber(data.x) and tonumber(data.y) then
+                clickPos = {x = tonumber(data.x), y = tonumber(data.y)}
+            end
+            if data.use ~= nil then S.UseClickPos = data.use and true or false end
+            if tonumber(data.oy) then S.ClickOffY = tonumber(data.oy) end
+        end
+    end
+    LoadClickPos()
+
+    local function ClickLabelText()
+        if not clickPos then return "Klick-Position: nicht gesetzt (Standard-Mausposition)" end
+        return ("Klick-Position: %d%% / %d%% des Bildschirms"):format(
+            math.floor(clickPos.x * 100 + 0.5), math.floor(clickPos.y * 100 + 0.5))
+    end
+
+    -- Klickt an der gespeicherten Position (oder normal, wenn keine gesetzt ist)
+    local function ClickAt()
+        local cam = workspace.CurrentCamera
+        if clickPos and S.UseClickPos and cam then
+            local vp = cam.ViewportSize
+            local x, y = clickPos.x * vp.X, clickPos.y * vp.Y + S.ClickOffY
+            local done = false
+            local okV, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+            if okV and vim then
+                done = pcall(function()
+                    vim:SendMouseButtonEvent(x, y, 0, true, game, 0)
+                    vim:SendMouseButtonEvent(x, y, 0, false, game, 0)
+                end)
+            end
+            if not done and type(mousemoveabs) == "function" and type(mouse1click) == "function" then
+                done = pcall(function() mousemoveabs(x, y); mouse1click() end)
+            end
+            return done
+        end
+        if type(mouse1click) == "function" then
+            return pcall(mouse1click)
+        end
+        return false
+    end
+
+    -- Picker-Overlay: auf den Bildschirm tippen/ziehen, dann bestätigen
+    local Overlay = Instance.new("Frame")
+    Overlay.Size = UDim2.fromScale(1, 1)
+    Overlay.BackgroundColor3 = Color3.new(0, 0, 0)
+    Overlay.BackgroundTransparency = 0.8
+    Overlay.BorderSizePixel = 0
+    Overlay.Active = true
+    Overlay.Visible = false
+    Overlay.ZIndex = 500
+    Overlay.Parent = Hub.Gui
+
+    local Marker = Instance.new("Frame")
+    Marker.AnchorPoint = Vector2.new(0.5, 0.5)
+    Marker.Size = UDim2.fromOffset(56, 56)
+    Marker.BackgroundTransparency = 1
+    Marker.ZIndex = 501
+    Marker.Parent = Overlay
+    Instance.new("UICorner", Marker).CornerRadius = UDim.new(1, 0)
+    local ms = Instance.new("UIStroke", Marker)
+    ms.Color = Color3.fromRGB(84, 200, 110)
+    ms.Thickness = 2.5
+    for _, sz in ipairs({UDim2.new(1, 0, 0, 2), UDim2.new(0, 2, 1, 0)}) do
+        local bar = Instance.new("Frame")
+        bar.AnchorPoint = Vector2.new(0.5, 0.5)
+        bar.Position = UDim2.fromScale(0.5, 0.5)
+        bar.Size = sz
+        bar.BackgroundColor3 = Color3.fromRGB(84, 200, 110)
+        bar.BorderSizePixel = 0
+        bar.ZIndex = 502
+        bar.Parent = Marker
+    end
+
+    local PickBar = Instance.new("Frame")
+    PickBar.AnchorPoint = Vector2.new(0.5, 0)
+    PickBar.Position = UDim2.new(0.5, 0, 0, 12)
+    PickBar.Size = UDim2.fromOffset(320, 78)
+    PickBar.BackgroundColor3 = Color3.fromRGB(28, 30, 40)
+    PickBar.BorderSizePixel = 0
+    PickBar.ZIndex = 510
+    PickBar.Parent = Overlay
+    Instance.new("UICorner", PickBar).CornerRadius = UDim.new(0, 8)
+
+    local PickLbl = Instance.new("TextLabel")
+    PickLbl.BackgroundTransparency = 1
+    PickLbl.Font = Enum.Font.GothamMedium
+    PickLbl.TextSize = 13
+    PickLbl.TextColor3 = Color3.fromRGB(235, 237, 245)
+    PickLbl.Text = "Tippe oder ziehe auf die Klick-Stelle"
+    PickLbl.Size = UDim2.new(1, -16, 0, 30)
+    PickLbl.Position = UDim2.fromOffset(8, 4)
+    PickLbl.ZIndex = 511
+    PickLbl.Parent = PickBar
+
+    local function PickBtn(text, x, color)
+        local b = Instance.new("TextButton")
+        b.Text = text
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 14
+        b.TextColor3 = Color3.new(1, 1, 1)
+        b.BackgroundColor3 = color
+        b.Size = UDim2.fromOffset(144, 32)
+        b.Position = UDim2.fromOffset(x, 38)
+        b.BorderSizePixel = 0
+        b.ZIndex = 511
+        b.Parent = PickBar
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+        return b
+    end
+    local OkBtn     = PickBtn("✓ Speichern", 10, Color3.fromRGB(60, 150, 85))
+    local CancelBtn = PickBtn("✕ Abbrechen", 166, Color3.fromRGB(190, 70, 70))
+
+    local pickX, pickY = 0, 0
+    local picking, dragging = false, false
+
+    local function SetMarker(x, y)
+        local cam = workspace.CurrentCamera
+        local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+        pickX, pickY = math.clamp(x, 0, vp.X), math.clamp(y, 0, vp.Y)
+        Marker.Position = UDim2.fromOffset(pickX, pickY)
+        PickLbl.Text = ("Position: %d, %d  (ziehen zum Feinjustieren)"):format(pickX, pickY)
+    end
+
+    local function ClosePicker()
+        picking, dragging = false, false
+        Overlay.Visible = false
+    end
+
+    local function OpenPicker()
+        local cam = workspace.CurrentCamera
+        local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+        picking = true
+        Overlay.Visible = true
+        if clickPos then SetMarker(clickPos.x * vp.X, clickPos.y * vp.Y)
+        else SetMarker(vp.X / 2, vp.Y / 2) end
+    end
+
+    Hub:Connect(Overlay.InputBegan, function(i)
+        if not picking then return end
+        if i.UserInputType == Enum.UserInputType.Touch
+        or i.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            SetMarker(i.Position.X, i.Position.Y)
+        end
+    end)
+    Hub:Connect(UIS.InputChanged, function(i)
+        if picking and dragging and (i.UserInputType == Enum.UserInputType.Touch
+        or i.UserInputType == Enum.UserInputType.MouseMovement) then
+            SetMarker(i.Position.X, i.Position.Y)
+        end
+    end)
+    Hub:Connect(UIS.InputEnded, function(i)
+        if i.UserInputType == Enum.UserInputType.Touch
+        or i.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+        end
+    end)
+
+    Hub:Connect(OkBtn.Activated, function()
+        local cam = workspace.CurrentCamera
+        local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+        clickPos = {x = pickX / vp.X, y = pickY / vp.Y}
+        SaveClickPos()
+        ClosePicker()
+        if clickLabel then clickLabel:Set(ClickLabelText()) end
+        Hub:Notify(hasFS() and "Klick-Position gespeichert" or "Klick-Position gesetzt (Executor kann nicht speichern)", 3)
+    end)
+    Hub:Connect(CancelBtn.Activated, ClosePicker)
+
+    ------------------------------------------------------------
     -- Schießen
     ------------------------------------------------------------
     local function Fire()
@@ -196,8 +398,8 @@ function Combat.Init(Hub)
         if (S.FireMethod == FIRE_TOOL or S.FireMethod == FIRE_BOTH) and tool then
             pcall(function() tool:Activate() end)
         end
-        if (S.FireMethod == FIRE_CLICK or S.FireMethod == FIRE_BOTH) and type(mouse1click) == "function" then
-            pcall(mouse1click)
+        if S.FireMethod == FIRE_CLICK or S.FireMethod == FIRE_BOTH then
+            ClickAt()
         end
     end
 
@@ -567,6 +769,7 @@ function Combat.Init(Hub)
         Mark:Destroy()
         AimBtn:Destroy()
         Cross:Destroy()
+        Overlay:Destroy()
     end)
 
     ------------------------------------------------------------
@@ -696,6 +899,29 @@ function Combat.Init(Hub)
         S.Crosshair = v
         Cross.Visible = v
     end)
+
+    tab:AddSection("Klick-Position (mouse1click)")
+    clickLabel = tab:AddLabel(ClickLabelText())
+    tab:AddButton("Klick-Position wählen", OpenPicker)
+    tab:AddToggle("Gespeicherte Position nutzen", S.UseClickPos, function(v)
+        S.UseClickPos = v
+        SaveClickPos()
+    end)
+    tab:AddSlider("Y-Offset (px)", -80, 80, S.ClickOffY, function(v)
+        S.ClickOffY = v
+        SaveClickPos()
+    end, 1)
+    tab:AddButton("Test-Klick", function()
+        if ClickAt() then Hub:Notify("Klick ausgeführt", 1.5)
+        else Hub:Notify("Klick nicht möglich (Executor unterstützt weder VirtualInputManager noch mouse1click)", 4) end
+    end)
+    tab:AddButton("Position löschen", function()
+        clickPos = nil
+        SaveClickPos()
+        clickLabel:Set(ClickLabelText())
+        Hub:Notify("Klick-Position gelöscht", 2)
+    end)
+    tab:AddLabel("Gilt für Autoshoot und Rage, wenn die Feuer-Methode mouse1click oder Beides ist.")
 end
 
 return Combat
