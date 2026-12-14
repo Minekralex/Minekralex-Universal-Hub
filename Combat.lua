@@ -37,6 +37,11 @@ function Combat.Init(Hub)
 
         -- Sonstiges
         Spin = false, SpinSpeed = 30, AntiFling = false,
+
+        -- Hitbox / Reach / Crosshair
+        Hitbox = false, HitSize = 10, HitPart = "HumanoidRootPart", HitTransp = 0.7,
+        Reach = false, ReachSize = 15,
+        Crosshair = false,
     }
 
     local aimHeld = false
@@ -448,12 +453,120 @@ function Combat.Init(Hub)
         end
     end)
 
+    ------------------------------------------------------------
+    -- Hitbox-Erweiterung (lokal, Filter gelten auch hier)
+    ------------------------------------------------------------
+    local hitOrig = {}
+
+    local function RestorePart(part, o)
+        if part.Parent then
+            part.Size, part.Transparency = o.Size, o.Transparency
+            part.CanCollide, part.Massless = o.CanCollide, o.Massless
+        end
+    end
+
+    local function RestoreHitboxes()
+        for part, o in pairs(hitOrig) do RestorePart(part, o) end
+        hitOrig = {}
+    end
+
+    local function UpdateHitboxes()
+        local active = {}
+        local size = Vector3.new(S.HitSize, S.HitSize, S.HitSize)
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local char = plr.Character
+            if plr ~= Player and char and PassFilters(plr, char) then
+                local part = char:FindFirstChild(S.HitPart)
+                if part and part:IsA("BasePart") then
+                    active[part] = true
+                    if not hitOrig[part] then
+                        hitOrig[part] = {
+                            Size = part.Size, Transparency = part.Transparency,
+                            CanCollide = part.CanCollide, Massless = part.Massless,
+                        }
+                    end
+                    part.Size = size
+                    part.Transparency = S.HitTransp
+                    part.CanCollide = false
+                    part.Massless = true
+                end
+            end
+        end
+        for part, o in pairs(hitOrig) do
+            if not part.Parent then
+                hitOrig[part] = nil
+            elseif not active[part] then
+                RestorePart(part, o)
+                hitOrig[part] = nil
+            end
+        end
+    end
+
+    ------------------------------------------------------------
+    -- Tool-Reach (Handle des ausgerüsteten Tools vergrößern)
+    ------------------------------------------------------------
+    local reachOrig = nil
+
+    local function RestoreReach()
+        if reachOrig and reachOrig.part.Parent then
+            reachOrig.part.Size = reachOrig.Size
+            reachOrig.part.Massless = reachOrig.Massless
+        end
+        reachOrig = nil
+    end
+
+    local function UpdateReach()
+        local char = getChar()
+        local tool = char and char:FindFirstChildOfClass("Tool")
+        local handle = tool and tool:FindFirstChild("Handle")
+        if reachOrig and reachOrig.part ~= handle then RestoreReach() end
+        if handle and handle:IsA("BasePart") then
+            if not reachOrig then
+                reachOrig = {part = handle, Size = handle.Size, Massless = handle.Massless}
+            end
+            handle.Size = Vector3.new(S.ReachSize, S.ReachSize, S.ReachSize)
+            handle.Massless = true
+        end
+    end
+
+    local hitAcc = 0
+    Hub:Connect(RunService.Heartbeat, function(dt)
+        hitAcc += dt
+        if hitAcc < 0.2 then return end
+        hitAcc = 0
+        if S.Hitbox then UpdateHitboxes() end
+        if S.Reach then UpdateReach() end
+    end)
+
+    ------------------------------------------------------------
+    -- Crosshair
+    ------------------------------------------------------------
+    local Cross = Instance.new("Frame")
+    Cross.AnchorPoint = Vector2.new(0.5, 0.5)
+    Cross.Position = UDim2.fromScale(0.5, 0.5)
+    Cross.Size = UDim2.fromOffset(14, 14)
+    Cross.BackgroundTransparency = 1
+    Cross.Visible = false
+    Cross.Parent = Hub.Gui
+    for _, sz in ipairs({UDim2.new(1, 0, 0, 2), UDim2.new(0, 2, 1, 0)}) do
+        local bar = Instance.new("Frame")
+        bar.AnchorPoint = Vector2.new(0.5, 0.5)
+        bar.Position = UDim2.fromScale(0.5, 0.5)
+        bar.Size = sz
+        bar.BackgroundColor3 = Color3.fromRGB(84, 200, 110)
+        bar.BorderSizePixel = 0
+        bar.Parent = Cross
+    end
+
     Hub:OnUnload(function()
         StopFling()
+        RestoreHitboxes()
+        RestoreReach()
         Circle:Destroy()
         Line:Destroy()
         Mark:Destroy()
         AimBtn:Destroy()
+        Cross:Destroy()
     end)
 
     ------------------------------------------------------------
@@ -547,6 +660,42 @@ function Combat.Init(Hub)
     end)
     tab:AddSlider("Spin-Speed (°/Frame)", 5, 90, S.SpinSpeed, function(v) S.SpinSpeed = v end, 1)
     tab:AddToggle("Anti-Fling (selbst)", false, function(v) S.AntiFling = v end)
+
+    tab:AddSection("Hitbox-Erweiterung")
+    tab:AddToggle("Hitbox Expander", false, function(v)
+        S.Hitbox = v
+        if v then UpdateHitboxes() else RestoreHitboxes() end
+    end)
+    tab:AddDropdown("Hitbox-Teil", {"HumanoidRootPart", "Head"}, S.HitPart, function(v)
+        RestoreHitboxes()
+        S.HitPart = v
+        if S.Hitbox then UpdateHitboxes() end
+    end)
+    tab:AddSlider("Hitbox-Größe", 2, 40, S.HitSize, function(v)
+        S.HitSize = v
+        if S.Hitbox then UpdateHitboxes() end
+    end, 1)
+    tab:AddSlider("Transparenz", 0, 1, S.HitTransp, function(v)
+        S.HitTransp = v
+        if S.Hitbox then UpdateHitboxes() end
+    end, 0.05)
+    tab:AddLabel("Team-, Freunde-, ForceField- und Namensfilter gelten auch für die Hitbox.")
+
+    tab:AddSection("Tool-Reach")
+    tab:AddToggle("Reach (Handle vergrößern)", false, function(v)
+        S.Reach = v
+        if v then UpdateReach() else RestoreReach() end
+    end)
+    tab:AddSlider("Reach-Größe", 5, 60, S.ReachSize, function(v)
+        S.ReachSize = v
+        if S.Reach then UpdateReach() end
+    end, 1)
+
+    tab:AddSection("HUD")
+    tab:AddToggle("Crosshair", false, function(v)
+        S.Crosshair = v
+        Cross.Visible = v
+    end)
 end
 
 return Combat
