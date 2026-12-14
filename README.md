@@ -10,10 +10,12 @@ Modulares Hub-UI für Roblox-Executor (getestet auf Delta-Basis, mobil und PC). 
 | `Grab.lua` | Modul: Teile greifen und um den Charakter kreisen lassen (Orbit) |
 | `Players.lua` | Modul: ESP, Spectate, Teleport zu Spielern |
 | `EventTrigger.lua` | Modul: Interaktive Parts feuern |
+| `Combat.lua` | Modul: Interaktive Parts feuern |
+| `CameraTools.lua` | Modul: Interaktive Parts feuern |
 
 ## Schnellstart
 
-1. Lade die vier Dateien in dein Repository hoch (z. B. Branch `main`).
+1. Lade die sechs Dateien in dein Repository hoch (z. B. Branch `main`).
 2. Führe das Hub im Executor aus:
 
 ```lua
