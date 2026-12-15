@@ -979,7 +979,7 @@ function Combat.Init(Hub)
     ------------------------------------------------------------
     local FA = {
         Active = false,
-        Autostart = true,     -- true = startet automatisch nach dem Laden
+        Autostart = false,     -- true = startet automatisch nach dem Laden
         Height = 70,         -- Steighöhe (Studs)
         ClimbSpeed = 80,
         Speed = 60,           -- Vorwärtsgeschwindigkeit
