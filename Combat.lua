@@ -55,6 +55,7 @@ function Combat.Init(Hub)
     local labelAcc = 0
     local origAutoRotate = nil
     local aimToggle, rageToggle, targetLabel
+    local FA_IdleAim
 
     local function getChar() return Player.Character end
     local function getRoot()
@@ -504,6 +505,8 @@ function Combat.Init(Hub)
                     Fire()
                 end
             end
+        elseif FA_IdleAim then
+            FA_IdleAim(cam)
         end
 
         -- Autoshoot (Triggerbot)
@@ -970,7 +973,170 @@ function Combat.Init(Hub)
         bar.Parent = Cross
     end
 
+        ------------------------------------------------------------
+    -- Full-Auto-Modus
+    ------------------------------------------------------------
+    local FA = {
+        Active = false,
+        Autostart = true,     -- true = startet automatisch nach dem Laden
+        Height = 150,         -- Steighöhe (Studs)
+        ClimbSpeed = 80,
+        Speed = 60,           -- Vorwärtsgeschwindigkeit
+        ForwardTime = 1.5,    -- Sekunden vorwärts, danach Hover
+        StrafeSpeed = 50,
+        StrafeTime = 1.2,     -- mittleres Seitenwechsel-Intervall
+        Pitch = 20,           -- Blick leicht nach vorne unten (Grad)
+        StopKey = Enum.KeyCode.End,
+    }
+    local faBV, faDir, faPhase, faT, faSide, faNext, faSaved
+    local faToggle, faStopBtn
+    faT, faSide, faNext = 0, 1, 1.2
+
+    local function ParseKey(t)
+        t = tostring(t):lower()
+        for _, k in ipairs(Enum.KeyCode:GetEnumItems()) do
+            if k.Name:lower() == t then return k end
+        end
+        return nil
+    end
+
+    local function FA_Setup()
+        local root, hum, cam = getRoot(), getHum(), workspace.CurrentCamera
+        if not root or not hum or not cam then return false end
+        if faBV then faBV:Destroy() end
+        faBV = Instance.new("BodyVelocity")
+        faBV.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+        faBV.Velocity = Vector3.zero
+        faBV.Parent = root
+        hum.PlatformStand = true
+
+        local look = cam.CFrame.LookVector
+        faDir = Vector3.new(look.X, 0, look.Z)
+        faDir = faDir.Magnitude > 0.01 and faDir.Unit or Vector3.new(0, 0, -1)
+        faStartY = root.Position.Y
+        faPhase, faT = "climb", 0
+        return true
+    end
+
+    local function FA_Start()
+        if FA.Active then return end
+        if not FA_Setup() then
+            Hub:Notify("Full-Auto: Charakter noch nicht bereit", 3)
+            return
+        end
+        FA.Active = true
+        faSaved = {
+            OnlyInView = S.OnlyInView, Rage = S.Rage, RageFire = S.RageFire,
+            Dodge = S.Dodge, DodgeAim = S.DodgeAim, DodgeMode = S.DodgeMode,
+        }
+        S.OnlyInView = false          -- Rage darf auch Ziele außerhalb des Bildes nehmen
+        S.RageFire = true
+        S.Dodge, S.DodgeAim = true, true
+        S.DodgeMode = DODGE_STEP      -- Teleport-Ausweichen passt zum Fliegen
+        if rageToggle then rageToggle:Set(true) else S.Rage = true; UpdateCircle() end
+        if faStopBtn then faStopBtn.Visible = true end
+        Hub:Notify("Full-Auto AN – Stopp: " .. FA.StopKey.Name .. " oder Button", 4)
+    end
+
+    local function FA_Stop()
+        if not FA.Active then return end
+        FA.Active = false
+        if faBV then faBV:Destroy(); faBV = nil end
+        local hum, root = getHum(), getRoot()
+        if hum then hum.PlatformStand = false end
+        if root then
+            root.CanCollide = true
+            root.AssemblyLinearVelocity = Vector3.zero
+        end
+        if faSaved then
+            S.OnlyInView, S.RageFire = faSaved.OnlyInView, faSaved.RageFire
+            S.Dodge, S.DodgeAim, S.DodgeMode = faSaved.Dodge, faSaved.DodgeAim, faSaved.DodgeMode
+            if rageToggle then rageToggle:Set(faSaved.Rage) else S.Rage = faSaved.Rage end
+        end
+        if faStopBtn then faStopBtn.Visible = false end
+        Hub:Notify("Full-Auto AUS", 2)
+    end
+
+    -- Kamera schaut leicht nach vorne unten, solange Rage kein Ziel hat
+    FA_IdleAim = function(cam)
+        if not FA.Active or not faDir then return end
+        local pos = cam.CFrame.Position
+        local p = math.rad(FA.Pitch)
+        local dir = faDir * math.cos(p) + Vector3.new(0, -math.sin(p), 0)
+        cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(pos, pos + dir), 0.15)
+    end
+
+    -- Flug: hoch -> vorwärts -> in der Luft stehen + seitlich pendeln
+    Hub:Connect(RunService.Heartbeat, function(dt)
+        if not FA.Active then return end
+        local root, hum = getRoot(), getHum()
+        if not root or not hum or hum.Health <= 0 then return end
+        if not faBV or faBV.Parent ~= root then   -- z.B. nach Respawn neu starten
+            if not FA_Setup() then return end
+        end
+        faT += dt
+        local v = Vector3.zero
+        if faPhase == "climb" then
+            v = Vector3.new(0, FA.ClimbSpeed, 0)
+            if root.Position.Y - faStartY >= FA.Height then faPhase, faT = "forward", 0 end
+        elseif faPhase == "forward" then
+            v = faDir * FA.Speed
+            if faT >= FA.ForwardTime then
+                faPhase, faT, faSide = "hover", 0, 1
+                faNext = FA.StrafeTime * (0.6 + math.random() * 0.8)
+            end
+        else
+            local right = faDir:Cross(Vector3.yAxis)
+            v = right * faSide * FA.StrafeSpeed
+            if faT >= faNext then
+                faT, faSide = 0, -faSide
+                faNext = FA.StrafeTime * (0.6 + math.random() * 0.8)
+            end
+        end
+        faBV.Velocity = v
+        root.AssemblyAngularVelocity = Vector3.zero
+    end)
+
+    -- Noclip
+    Hub:Connect(RunService.Stepped, function()
+        if not FA.Active then return end
+        local c = getChar()
+        if not c then return end
+        for _, p in ipairs(c:GetDescendants()) do
+            if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
+        end
+    end)
+
+    -- Stopp-Taste
+    Hub:Connect(UIS.InputBegan, function(i, gpe)
+        if gpe or UIS:GetFocusedTextBox() then return end
+        if i.UserInputType == Enum.UserInputType.Keyboard and i.KeyCode == FA.StopKey and FA.Active then
+            if faToggle then faToggle:Set(false) else FA_Stop() end
+        end
+    end)
+
+    -- Stopp-Button (für Touch/Mobile)
+    faStopBtn = Instance.new("TextButton")
+    faStopBtn.Text = "Full-Auto STOP"
+    faStopBtn.Font = Enum.Font.GothamBold
+    faStopBtn.TextSize = 14
+    faStopBtn.TextColor3 = Color3.new(1, 1, 1)
+    faStopBtn.BackgroundColor3 = Color3.fromRGB(190, 70, 70)
+    faStopBtn.AnchorPoint = Vector2.new(0.5, 0)
+    faStopBtn.Position = UDim2.new(0.5, 0, 0, 8)
+    faStopBtn.Size = UDim2.fromOffset(150, 34)
+    faStopBtn.BorderSizePixel = 0
+    faStopBtn.Visible = false
+    faStopBtn.ZIndex = 50
+    faStopBtn.Parent = Hub.Gui
+    Instance.new("UICorner", faStopBtn).CornerRadius = UDim.new(0, 8)
+    Hub:Connect(faStopBtn.Activated, function()
+        if faToggle then faToggle:Set(false) else FA_Stop() end
+    end)
+    
     Hub:OnUnload(function()
+        FA_Stop()
+        if faStopBtn then faStopBtn:Destroy() end
         StopFling()
         S.God = false
         local gh = getHum()
@@ -1160,6 +1326,31 @@ function Combat.Init(Hub)
     tab:AddToggle("Nur bei freier Sicht (Line of Sight)", true, function(v) S.AimLos = v end)
     aimLabel = tab:AddLabel("Anvisiert von: –")
     tab:AddLabel("Der Modus läuft auch ohne den Auto-Dodge-Schalter. Ausweich-Art, Distanz und Cooldown werden geteilt. Stelle die Distanz größer als die Toleranz ein.")
+    
+    tab:AddSection("Full-Auto")
+    faToggle = tab:AddToggle("Full-Auto-Modus", false, function(v)
+        if v then FA_Start() else FA_Stop() end
+    end)
+    tab:AddTextbox("Stopp-Taste", "End", function(t)
+        local k = ParseKey(t)
+        if k then FA.StopKey = k; Hub:Notify("Stopp-Taste: " .. k.Name, 2) end
+    end)
+    tab:AddSlider("Flughöhe (Studs)", 20, 500, FA.Height, function(v) FA.Height = v end, 10)
+    tab:AddSlider("Steiggeschwindigkeit", 20, 150, FA.ClimbSpeed, function(v) FA.ClimbSpeed = v end, 5)
+    tab:AddSlider("Vorwärts-Zeit (s)", 0, 5, FA.ForwardTime, function(v) FA.ForwardTime = v end, 0.1)
+    tab:AddSlider("Vorwärts-Speed", 10, 150, FA.Speed, function(v) FA.Speed = v end, 5)
+    tab:AddSlider("Seiten-Speed", 10, 120, FA.StrafeSpeed, function(v) FA.StrafeSpeed = v end, 5)
+    tab:AddSlider("Seitenwechsel (s)", 0.3, 4, FA.StrafeTime, function(v) FA.StrafeTime = v end, 0.1)
+    tab:AddSlider("Kamera-Neigung (°)", 0, 60, FA.Pitch, function(v) FA.Pitch = v end, 1)
+    tab:AddLabel("Ablauf: hoch (Noclip) → kurz vorwärts → in der Luft stehen und seitlich pendeln. Rage + Auto-Fire + Blickwinkel-Dodge laufen automatisch.")
+
+    if FA.Autostart then
+        task.spawn(function()
+            while not (getRoot() and workspace.CurrentCamera) do task.wait(0.25) end
+            task.wait(1.5)
+            if not FA.Active and faToggle then faToggle:Set(true) end
+        end)
+    end
 end
 
 return Combat
