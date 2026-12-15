@@ -662,7 +662,8 @@ function Combat.Init(Hub)
     -- Auto-Dodge (Projektile + optional Nahkampf)
     ------------------------------------------------------------
     local DODGE_STEP, DODGE_DASH, DODGE_JUMP = "Sidestep (Teleport)", "Dash (Velocity)", "Sprung"
-    S.Dodge, S.DodgeMode = false, DODGE_STEP
+    -- FIX: S.Dodge startet jetzt mit true, passend zum UI-Schalter "Auto-Dodge" (Standard: an)
+    S.Dodge, S.DodgeMode = true, DODGE_STEP
     S.DodgeRange, S.DodgeMinSpeed, S.DodgeHitRadius = 45, 40, 6
     S.DodgeDist, S.DodgeCd = 8, 0.35
     S.DodgeMelee, S.DodgeMeleeRange = false, 12
@@ -973,7 +974,7 @@ function Combat.Init(Hub)
         bar.Parent = Cross
     end
 
-        ------------------------------------------------------------
+    ------------------------------------------------------------
     -- Full-Auto-Modus
     ------------------------------------------------------------
     local FA = {
@@ -988,7 +989,8 @@ function Combat.Init(Hub)
         Pitch = 20,           -- Blick leicht nach vorne unten (Grad)
         StopKey = Enum.KeyCode.End,
     }
-    local faBV, faDir, faPhase, faT, faSide, faNext, faSaved
+    -- FIX: faStartY ist jetzt lokal deklariert (vorher versehentlich global)
+    local faBV, faDir, faPhase, faT, faSide, faNext, faSaved, faStartY
     local faToggle, faStopBtn
     faT, faSide, faNext = 0, 1, 1.2
 
@@ -1133,7 +1135,7 @@ function Combat.Init(Hub)
     Hub:Connect(faStopBtn.Activated, function()
         if faToggle then faToggle:Set(false) else FA_Stop() end
     end)
-    
+
     Hub:OnUnload(function()
         FA_Stop()
         if faStopBtn then faStopBtn:Destroy() end
@@ -1243,6 +1245,8 @@ function Combat.Init(Hub)
     tab:AddSlider("Spin-Speed (°/Frame)", 5, 90, S.SpinSpeed, function(v) S.SpinSpeed = v end, 1)
     tab:AddToggle("Anti-Fling (selbst)", false, function(v) S.AntiFling = v end)
     tab:AddToggle("Godmode (clientseitig)", true, SetGod)
+    -- FIX: Godmode-Schalter steht im UI auf "an", also auch intern aktivieren
+    SetGod(true)
 
     tab:AddSection("Hitbox-Erweiterung")
     tab:AddToggle("Hitbox Expander", false, function(v)
@@ -1326,7 +1330,7 @@ function Combat.Init(Hub)
     tab:AddToggle("Nur bei freier Sicht (Line of Sight)", true, function(v) S.AimLos = v end)
     aimLabel = tab:AddLabel("Anvisiert von: –")
     tab:AddLabel("Der Modus läuft auch ohne den Auto-Dodge-Schalter. Ausweich-Art, Distanz und Cooldown werden geteilt. Stelle die Distanz größer als die Toleranz ein.")
-    
+
     tab:AddSection("Full-Auto")
     faToggle = tab:AddToggle("Full-Auto-Modus", false, function(v)
         if v then FA_Start() else FA_Stop() end
@@ -1348,7 +1352,10 @@ function Combat.Init(Hub)
         task.spawn(function()
             while not (getRoot() and workspace.CurrentCamera) do task.wait(0.25) end
             task.wait(1.5)
-            if not FA.Active and faToggle then faToggle:Set(true) end
+            if not FA.Active then
+                FA_Start()
+                if FA.Active and faToggle then pcall(function() faToggle:Set(true) end) end
+            end
         end)
     end
 end
