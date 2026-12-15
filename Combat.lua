@@ -980,10 +980,10 @@ function Combat.Init(Hub)
     local FA = {
         Active = false,
         Autostart = true,     -- true = startet automatisch nach dem Laden
-        Height = 150,         -- Steighöhe (Studs)
+        Height = 70,         -- Steighöhe (Studs)
         ClimbSpeed = 80,
         Speed = 60,           -- Vorwärtsgeschwindigkeit
-        ForwardTime = 1.5,    -- Sekunden vorwärts, danach Hover
+        ForwardTime = 0.6,    -- Sekunden vorwärts, danach Hover
         StrafeSpeed = 50,
         StrafeTime = 1.2,     -- mittleres Seitenwechsel-Intervall
         Pitch = 20,           -- Blick leicht nach vorne unten (Grad)
