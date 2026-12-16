@@ -1,7 +1,7 @@
 --[[
     ╔══════════════════════════════════════════════╗
-    ║              MinekralexHubUi v1.3            ║
-    ║  Modulares Hub-UI  |  1 Script  |  Delta OK  ║
+    ║              MinekralexHubUi v1.3                    ║
+    ║  Modulares Hub-UI  |  1 Script  |  Delta OK          ║
     ╚══════════════════════════════════════════════╝
 ]]
 
@@ -1122,6 +1122,115 @@ Uni:AddToggle("Fullbright", false, function(s)
 end)
 
 --------------------------------------------------------------------
+-- Part-Inspector (Klick/Tipp auf ein Objekt -> Name, Klasse, Pfad)
+--------------------------------------------------------------------
+Uni:AddSection("Part-Inspector")
+
+local inspectOn = false
+local inspectBox
+local inspectName, inspectPath = "", ""
+
+local inspRow = Uni:_Row(110)
+local inspLabel = Create("TextLabel", {
+    Text = "Inspector aktivieren, dann Objekt anklicken (PC) bzw. antippen (Mobile).",
+    Font = Theme.Font, TextSize = 13, TextColor3 = Theme.SubText,
+    TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+    TextWrapped = true, BackgroundTransparency = 1,
+    Size = UDim2.new(1, -20, 1, -12), Position = UDim2.fromOffset(10, 6),
+    Parent = inspRow,
+})
+
+local function luaSegment(name)
+    if name:match("^[%a_][%w_]*$") then return "." .. name end
+    local esc = name:gsub("\\", "\\\\")
+    esc = esc:gsub('"', '\\"')
+    return '["' .. esc .. '"]'
+end
+
+local function getLuaPath(inst)
+    local chain, cur = {}, inst
+    while cur and cur ~= game do
+        table.insert(chain, 1, cur)
+        cur = cur.Parent
+    end
+    if cur ~= game or #chain == 0 then return inst:GetFullName() end
+    local s = 'game:GetService("' .. chain[1].ClassName .. '")'
+    for i = 2, #chain do s = s .. luaSegment(chain[i].Name) end
+    return s
+end
+
+local function clearInspectBox()
+    if inspectBox then inspectBox:Destroy() inspectBox = nil end
+end
+
+local function inspect(inst)
+    inspectName = inst.Name
+    inspectPath = getLuaPath(inst)
+    inspLabel.TextColor3 = Theme.Text
+    inspLabel.Text = string.format("Name: %s\nKlasse: %s\nPfad: %s",
+        inst.Name, inst.ClassName, inspectPath)
+    clearInspectBox()
+    if inst:IsA("BasePart") and not inst:IsA("Terrain") then
+        inspectBox = Create("SelectionBox", {
+            Adornee = inst, Color3 = Theme.Accent, LineThickness = 0.03,
+            SurfaceColor3 = Theme.Accent, SurfaceTransparency = 0.85,
+            Parent = Gui,
+        })
+    end
+end
+
+local function pickAt(x, y)
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    local ray = cam:ViewportPointToRay(x, y)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {LocalPlayer.Character}
+    local res = Workspace:Raycast(ray.Origin, ray.Direction * 3000, params)
+    if res and res.Instance then
+        inspect(res.Instance)
+    else
+        Hub:Notify("Nichts getroffen")
+    end
+end
+
+Uni:AddToggle("Part-Inspector", false, function(s)
+    inspectOn = s
+    if not s then clearInspectBox() end
+end)
+
+local function copyText(txt, what)
+    if txt == "" then Hub:Notify("Noch nichts ausgewählt") return end
+    if type(setclipboard) == "function" then
+        setclipboard(txt)
+        Hub:Notify(what .. " kopiert")
+    else
+        Hub:Notify("setclipboard wird vom Executor nicht unterstützt")
+    end
+end
+Uni:AddButton("Pfad kopieren", function() copyText(inspectPath, "Pfad") end)
+Uni:AddButton("Name kopieren", function() copyText(inspectName, "Name") end)
+
+-- PC: normaler Linksklick (Strg + Klick bleibt für Click TP frei)
+Hub:Connect(UIS.InputBegan, function(i, gpe)
+    if gpe or not inspectOn then return end
+    if i.UserInputType == Enum.UserInputType.MouseButton1
+    and not UIS:IsKeyDown(Enum.KeyCode.LeftControl)
+    and not UIS:IsKeyDown(Enum.KeyCode.RightControl) then
+        local m = UIS:GetMouseLocation()
+        pickAt(m.X, m.Y)
+    end
+end)
+
+-- Mobile: Tippen auf die Spielwelt
+Hub:Connect(UIS.TouchTap, function(positions, gpe)
+    if gpe or not inspectOn or not positions[1] then return end
+    pickAt(positions[1].X, positions[1].Y)
+end)
+
+Hub._inspStop = clearInspectBox
+
+--------------------------------------------------------------------
 -- Sonstiges
 --------------------------------------------------------------------
 Uni:AddSection("Sonstiges")
@@ -1149,6 +1258,7 @@ function Hub:Destroy()
     flyOn = false
     if gravityOn then Workspace.Gravity = DEFAULT_GRAVITY end
     if self._flyStop then pcall(self._flyStop) end
+    if self._inspStop then pcall(self._inspStop) end
     for name in pairs(self.Modules) do self:UnloadModule(name) end
     for _, c in ipairs(listConns) do pcall(function() c:Disconnect() end) end
     for _, c in ipairs(self._conns) do pcall(function() c:Disconnect() end) end
