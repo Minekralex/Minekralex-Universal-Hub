@@ -46,12 +46,13 @@ local Theme = {
 --------------------------------------------------------------------
 local Hub = {
     Name        = "MinekralexHubUi",
-    Version     = "1.2",
+    Version     = "1.3",
     Tabs        = {},   -- [name] = Tab
     TabOrder    = {},
     Modules     = {},   -- [name] = Record
     _conns      = {},
     _tabCounter = 0,
+    _noSave     = false,
 }
 
 local function Create(class, props, children)
@@ -70,6 +71,12 @@ local function Padding(p)
     return Create("UIPadding", {
         PaddingTop = UDim.new(0, p), PaddingBottom = UDim.new(0, p),
         PaddingLeft = UDim.new(0, p), PaddingRight = UDim.new(0, p),
+    })
+end
+local function Stroke(color, thickness)
+    return Create("UIStroke", {
+        Color = color, Thickness = thickness or 1,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
     })
 end
 
@@ -127,7 +134,8 @@ local Window = Create("Frame", {
     Parent = Gui,
 }, { Corner(10) })
 
-Create("UIStroke", {Color = Theme.ElementHi, Thickness = 1, Parent = Window})
+local winStroke = Stroke(Theme.ElementHi, 1)
+winStroke.Parent = Window
 
 -- Topbar
 local Topbar = Create("Frame", {
@@ -279,8 +287,7 @@ function Hub:Notify(text, duration)
         TextTransparency = 1, Size = UDim2.new(1, 0, 0, 0),
         AutomaticSize = Enum.AutomaticSize.Y, BorderSizePixel = 0,
         Parent = NotifyHolder,
-    }, { Corner(6), Padding(8) })
-    Create("UIStroke", {Color = Theme.Accent, Thickness = 1, Parent = n})
+    }, { Corner(6), Padding(8), Stroke(Theme.Accent, 1) })
     Tween(n, {BackgroundTransparency = 0.05, TextTransparency = 0}, 0.2)
     task.delay(duration or 3, function()
         if n.Parent then
@@ -398,6 +405,11 @@ function Tab:AddSlider(text, min, max, default, callback, step)
         Size = UDim2.fromScale(0, 1), BackgroundColor3 = Theme.Accent,
         BorderSizePixel = 0, Parent = bar,
     }, { Corner(3) })
+    -- Größere, unsichtbare Trefferfläche (gut für Mobile)
+    local hit = Create("Frame", {
+        Size = UDim2.new(1, 0, 0, 26), Position = UDim2.new(0, 0, 1, -26),
+        BackgroundTransparency = 1, BorderSizePixel = 0, Parent = row,
+    })
 
     local value = default or min
     local obj = {}
@@ -417,7 +429,7 @@ function Tab:AddSlider(text, min, max, default, callback, step)
         local rel = math.clamp((x - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
         obj:Set(min + (max - min) * rel)
     end
-    Hub:Connect(bar.InputBegan, function(i)
+    Hub:Connect(hit.InputBegan, function(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1
         or i.UserInputType == Enum.UserInputType.Touch then
             dragging = true; fromX(i.Position.X)
@@ -536,7 +548,7 @@ function Hub:CreateTab(name)
         TextColor3 = Theme.SubText, TextXAlignment = Enum.TextXAlignment.Left,
         BackgroundColor3 = Theme.Sidebar, Size = UDim2.new(1, 0, 0, 32),
         AutoButtonColor = false, BorderSizePixel = 0,
-        LayoutOrder = self._tabCounter, LayoutOrder = self._tabCounter,
+        LayoutOrder = self._tabCounter,
         Parent = PINNED_TABS[name] and PinnedList or ModuleTabList,
     }, { Corner(6) })
     local indicator = Create("Frame", {
@@ -588,14 +600,17 @@ local SAVE_DIR  = "MinekralexHub"
 local SAVE_FILE = SAVE_DIR .. "/modules.json"
 
 local function normalizeUrl(url)
-    url = (url or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    url = tostring(url or "")
+    url = (url:gsub("^%s+", ""))
+    url = (url:gsub("%s+$", ""))
     -- github.com/user/repo/blob/branch/file -> raw.githubusercontent.com/user/repo/branch/file
-    url = url:gsub("^https?://github%.com/([^/]+)/([^/]+)/blob/", "https://raw.githubusercontent.com/%1/%2/")
+    url = (url:gsub("^https?://github%.com/([^/]+)/([^/]+)/blob/",
+        "https://raw.githubusercontent.com/%1/%2/"))
     return url
 end
 
 local function saveModuleList()
-    if not hasFS() then return end
+    if Hub._noSave or not hasFS() then return end
     local urls = {}
     for _, rec in pairs(Hub.Modules) do
         if rec.Url then table.insert(urls, rec.Url) end
@@ -622,7 +637,7 @@ function Hub:_MakeApi(rec)
     api.Module = rec
     function api:CreateTab(name)
         local tab = Hub:CreateTab(name)
-        rec.Tabs[name] = true
+        if not PINNED_TABS[name] then rec.Tabs[name] = true end
         return tab
     end
     function api:Connect(signal, fn)
@@ -642,7 +657,9 @@ function Hub:UnloadModule(name)
     end
     for _, fn in ipairs(rec.Cleanups) do Safe(fn) end
     for _, c in ipairs(rec.Conns) do pcall(function() c:Disconnect() end) end
-    for tabName in pairs(rec.Tabs) do self:RemoveTab(tabName) end
+    for tabName in pairs(rec.Tabs) do
+        if not PINNED_TABS[tabName] then self:RemoveTab(tabName) end
+    end
     self.Modules[name] = nil
     saveModuleList()
     if self._RefreshList then self:_RefreshList() end
@@ -654,23 +671,19 @@ function Hub:RegisterModule(mod, hint)
         self:Notify("Modul ungültig (muss table oder function zurückgeben)")
         return false
     end
-    local name = (tmod == "table" and mod.Name) or hint or "Module"
+    local url = (type(hint) == "string" and hint:find("^https?://")) and hint or nil
+    local name = (tmod == "table" and mod.Name) or nil
+    if not name and url then
+        name = url:match("([^/]+)%.lua[u]?$") or url:match("([^/]+)$")
+    end
+    name = name or (type(hint) == "string" and hint) or "Module"
     if self.Modules[name] then self:UnloadModule(name) end
 
-    local rec = {Name = name, Module = mod, Tabs = {}, Conns = {}, Cleanups = {},
-                 Url = (type(hint) == "string" and hint:find("^https?://")) and hint or nil}
-    -- Name aus URL ableiten, wenn Modul keinen hat
-    if rec.Url and not (tmod == "table" and mod.Name) then
-        name = rec.Url:match("([^/]+)%.lua[u]?$") or rec.Url:match("([^/]+)$") or "Module"
-        rec.Name = name
-        if self.Modules[name] then self:UnloadModule(name) end
-    end
-    rec.Url = rec.Url or nil
+    local rec = {Name = name, Module = mod, Tabs = {}, Conns = {}, Cleanups = {}, Url = url}
     self.Modules[name] = rec
 
     local api = self:_MakeApi(rec)
-    local init = (tmod == "function") and mod
-        or mod.Init or mod.Load or mod.Build
+    local init = (tmod == "function") and mod or mod.Init or mod.Load or mod.Build
     if type(init) ~= "function" then
         self.Modules[name] = nil
         self:Notify(name .. ": keine Init-Funktion gefunden")
@@ -721,11 +734,10 @@ end
 local Main = Hub:CreateTab("Main")
 Main:AddSection("Modul laden (GitHub Raw)")
 
-local urlInput = ""
-local urlBox = Main:AddTextbox("URL", "https://raw.githubusercontent.com/...", function(t) urlInput = t end)
+local urlBox = Main:AddTextbox("URL", "https://raw.githubusercontent.com/...", function() end)
 Main:AddButton("Modul laden", function()
-    urlInput = urlBox:Get()
-    task.spawn(function() Hub:LoadModule(urlInput) end)
+    local u = urlBox:Get()
+    task.spawn(function() Hub:LoadModule(u) end)
 end)
 
 Main:AddSection("Geladene Module")
@@ -736,7 +748,11 @@ local ModuleList = Create("Frame", {
     BackgroundTransparency = 1, LayoutOrder = listOrder, Parent = Main.Page,
 }, { Create("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}) })
 
+local listConns = {} -- Connections der Listeneinträge (werden bei Refresh freigegeben)
+
 function Hub:_RefreshList()
+    for _, c in ipairs(listConns) do pcall(function() c:Disconnect() end) end
+    table.clear(listConns)
     for _, c in ipairs(ModuleList:GetChildren()) do
         if c:IsA("Frame") or c:IsA("TextLabel") then c:Destroy() end
     end
@@ -762,11 +778,16 @@ function Hub:_RefreshList()
         end
         local reload = small("Reload", -124, Theme.ElementHi)
         local unload = small("Unload", -64, Theme.Danger)
-        Hub:Connect(unload.Activated, function() Hub:UnloadModule(name) end)
-        Hub:Connect(reload.Activated, function()
-            if rec.Url then task.spawn(function() Hub:LoadModule(rec.Url) end)
-            else Hub:Notify("Reload nur für URL-Module") end
-        end)
+        table.insert(listConns, unload.Activated:Connect(function()
+            task.defer(function() Hub:UnloadModule(name) end)
+        end))
+        table.insert(listConns, reload.Activated:Connect(function()
+            if rec.Url then
+                task.spawn(function() Hub:LoadModule(rec.Url) end)
+            else
+                Hub:Notify("Reload nur für URL-Module")
+            end
+        end))
     end
     if count == 0 then
         Create("TextLabel", {
@@ -833,7 +854,7 @@ Hub:Connect(RunService.Stepped, function()
             if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
         end
     end
-end
+end)
 
 --------------------------------------------------------------------
 -- Click TP (PC: Strg + Linksklick | Mobile: Tippen auf die Welt)
@@ -872,13 +893,13 @@ Hub:Connect(UIS.TouchTap, function(positions, gpe)
 end)
 
 --------------------------------------------------------------------
--- Fly (PC: WASD + Space/E hoch, Ctrl/Q runter | Mobile: Thumbstick + ▲/▼ Buttons)
+-- Fly (PC: WASD + Space/E hoch, Shift/Q runter | Mobile: Thumbstick + ▲/▼)
 --------------------------------------------------------------------
-local flyOn      = false
-local flySpeed   = 60
-local flyUpHeld  = false   -- Mobile-Buttons
+local flyOn       = false
+local flySpeed    = 60
+local flyUpHeld   = false   -- Mobile-Buttons
 local flyDownHeld = false
-local flyBV, flyBG, flyHumState
+local flyBV, flyBG
 
 -- Mobile Auf/Ab-Buttons (nur sichtbar, wenn Fly an + Touchgerät)
 local FlyPad = Create("Frame", {
@@ -892,8 +913,7 @@ local function FlyBtn(text, y, flag)
         BackgroundColor3 = Theme.Element, BackgroundTransparency = 0.15,
         Size = UDim2.fromOffset(64, 64), Position = UDim2.fromOffset(0, y),
         AutoButtonColor = false, BorderSizePixel = 0, Parent = FlyPad,
-    }, { Corner(32) })
-    Create("UIStroke", {Color = Theme.Accent, Thickness = 1.5, Parent = b})
+    }, { Corner(32), Stroke(Theme.Accent, 1.5) })
     local function down(i)
         if i.UserInputType == Enum.UserInputType.Touch
         or i.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -946,15 +966,13 @@ Uni:AddToggle("Fly", false, function(s)
     flyOn = s
     FlyPad.Visible = s and UIS.TouchEnabled
     if s then
-        if not startFly() then
-            Hub:Notify("Charakter nicht gefunden")
-        end
+        if not startFly() then Hub:Notify("Charakter nicht gefunden") end
     else
         stopFly()
     end
 end)
 Uni:AddSlider("Fly Speed", 10, 300, 60, function(v) flySpeed = v end, 5)
-Uni:AddLabel("PC: WASD, Space/E hoch, Ctrl/Q runter  |  Mobile: Stick + ▲▼")
+Uni:AddLabel("PC: WASD, Space/E hoch, Shift/Q runter  |  Mobile: Stick + ▲▼")
 
 Hub:Connect(RunService.RenderStepped, function()
     if not flyOn then return end
@@ -965,6 +983,7 @@ Hub:Connect(RunService.RenderStepped, function()
     if not flyBV or flyBV.Parent ~= root or not flyBG or flyBG.Parent ~= root then
         startFly()
     end
+    if not flyBV or not flyBG then return end
     if not hum.PlatformStand then hum.PlatformStand = true end
 
     -- Bewegung: Humanoid.MoveDirection deckt WASD UND Mobile-Thumbstick ab
@@ -985,7 +1004,7 @@ Hub:Connect(RunService.RenderStepped, function()
     local vert = 0
     if not UIS:GetFocusedTextBox() then
         if UIS:IsKeyDown(Enum.KeyCode.Space) or UIS:IsKeyDown(Enum.KeyCode.E) then vert += 1 end
-        if UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.Q) then vert -= 1 end
+        if UIS:IsKeyDown(Enum.KeyCode.LeftShift) or UIS:IsKeyDown(Enum.KeyCode.Q) then vert -= 1 end
     end
     if flyUpHeld then vert += 1 end
     if flyDownHeld then vert -= 1 end
@@ -1003,7 +1022,7 @@ Hub:Connect(LocalPlayer.CharacterAdded, function()
     end
 end)
 
--- Gravity (gilt global für den Server, wirkt sich also auf alle aus)
+-- Gravity (nur lokal bei dir, ändert die Physik auf deinem Client)
 local DEFAULT_GRAVITY = Workspace.Gravity
 local gravityOn = false
 Uni:AddToggle("Custom Gravity", false, function(s)
@@ -1020,7 +1039,7 @@ end, 1)
 Uni:AddSection("Waypoints")
 
 local WP_FILE = SAVE_DIR .. "/waypoints_" .. tostring(game.PlaceId) .. ".json"
-local Waypoints = {} -- [slot] = {X=,Y=,Z=}
+local Waypoints = {} -- ["slot"] = {X=,Y=,Z=}
 
 local function saveWaypoints()
     if not hasFS() then return end
@@ -1057,7 +1076,6 @@ end
 local function refreshWpLabels()
     for slot = 1, 4 do wpLabels[slot]:Set(wpText(slot)) end
 end
-refreshWpLabels()
 
 for slot = 1, 4 do
     Uni:AddButton("Speichern: Slot " .. slot, function()
@@ -1069,7 +1087,7 @@ for slot = 1, 4 do
         Hub:Notify("Waypoint " .. slot .. " gespeichert")
     end)
     Uni:AddButton("Teleport: Slot " .. slot, function()
-        local p = Waypoints[tostring(slot)]
+        local p = Waypoints[tostring(slot)] or Waypoints[slot]
         local r = getRoot()
         if not p then Hub:Notify("Slot " .. slot .. " ist leer") return end
         if not r then Hub:Notify("Charakter nicht gefunden") return end
@@ -1083,6 +1101,9 @@ Uni:AddButton("Alle Waypoints löschen", function()
     Hub:Notify("Waypoints gelöscht")
 end)
 
+--------------------------------------------------------------------
+-- Welt
+--------------------------------------------------------------------
 Uni:AddSection("Welt")
 local lightBackup
 Uni:AddToggle("Fullbright", false, function(s)
@@ -1100,6 +1121,9 @@ Uni:AddToggle("Fullbright", false, function(s)
     end
 end)
 
+--------------------------------------------------------------------
+-- Sonstiges
+--------------------------------------------------------------------
 Uni:AddSection("Sonstiges")
 local afkOn = false
 Uni:AddToggle("Anti-AFK", false, function(s) afkOn = s end)
@@ -1121,9 +1145,12 @@ end)
 -- Destroy / Start
 --------------------------------------------------------------------
 function Hub:Destroy()
+    self._noSave = true -- Modulliste beim Entladen NICHT überschreiben
     flyOn = false
+    if gravityOn then Workspace.Gravity = DEFAULT_GRAVITY end
     if self._flyStop then pcall(self._flyStop) end
     for name in pairs(self.Modules) do self:UnloadModule(name) end
+    for _, c in ipairs(listConns) do pcall(function() c:Disconnect() end) end
     for _, c in ipairs(self._conns) do pcall(function() c:Disconnect() end) end
     table.clear(self._conns)
     if Gui then Gui:Destroy() end
@@ -1138,9 +1165,13 @@ Hub:Notify("MinekralexHubUi geladen")
 
 -- Gespeicherte Module automatisch laden
 task.spawn(function()
-    for _, url in ipairs(readModuleList()) do
+    local urls = readModuleList()
+    Hub._noSave = true -- während Autoload nicht zwischenspeichern
+    for _, url in ipairs(urls) do
         if type(url) == "string" then Hub:LoadModule(url) end
     end
+    Hub._noSave = false
+    saveModuleList()
     Hub:SelectTab(Main)
 end)
 
