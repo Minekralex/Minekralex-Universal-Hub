@@ -12,6 +12,8 @@ function EventTrigger.Init(Hub)
     local MODE_CLICK = "Doppelklick (PC)"
     local TGT_PART   = "Einzelner Part"
     local TGT_MODEL  = "Ganzes Model"
+    local FLT_EXCLUDE = "Nicht diese Namen feuern"
+    local FLT_ONLY    = "Nur genau diese Namen feuern"
 
     local S = {
         Enabled     = false,
@@ -21,6 +23,7 @@ function EventTrigger.Init(Hub)
         Interval    = 1,
         ShowHud     = true,
         Exclude     = {"kill", "slap", "rainbow"},
+        FilterMode  = FLT_EXCLUDE,
         DoubleClick = 0.5,
 
         -- Remotes
@@ -47,14 +50,24 @@ function EventTrigger.Init(Hub)
     -- Touch: Hilfsfunktionen
     ------------------------------------------------------------
     local function IsExcluded(part)
-        local n  = part.Name:lower()
-        local pn = part.Parent and part.Parent.Name:lower() or ""
+    local n = part.Name:lower()
+
+    -- Nur-Modus: feuert ausschließlich Parts, deren Name exakt in der Liste steht
+    if S.FilterMode == FLT_ONLY then
         for _, w in ipairs(S.Exclude) do
-            if w ~= "" and (n:find(w, 1, true) or pn:find(w, 1, true)) then return true end
+            if w == n then return false end
         end
-        return false
+        return true
     end
 
+    -- Ausschluss-Modus (wie bisher): Name enthält ein Wort
+    local pn = part.Parent and part.Parent.Name:lower() or ""
+    for _, w in ipairs(S.Exclude) do
+        if w ~= "" and (n:find(w, 1, true) or pn:find(w, 1, true)) then return true end
+    end
+    return false
+    end
+    
     local function HasTouch(part)
         return part and part.Parent and part:FindFirstChild("TouchInterest") ~= nil
     end
@@ -445,13 +458,20 @@ function EventTrigger.Init(Hub)
     tab:AddButton("Auswahl aufheben", Deselect)
 
     tab:AddSection("Touch-Trigger – Filter (nur Modus \"Ganzes Model\")")
-    tab:AddTextbox("Ausschließen", "kill,slap,rainbow", function(text)
-        local list = {}
-        for w in tostring(text):gmatch("[^,%s]+") do table.insert(list, w:lower()) end
-        S.Exclude = list
-        if Selected then TouchCount = #CollectTargets() UpdateLabel() end
-    end):Set("kill,slap,rainbow")
-    tab:AddLabel("Parts, deren Name (oder der des Models) ein Wort enthält, werden übersprungen.")
+tab:AddDropdown("Filter-Modus", {FLT_EXCLUDE, FLT_ONLY}, S.FilterMode, function(v)
+    S.FilterMode = v
+    if Selected then TouchCount = #CollectTargets() UpdateLabel() end
+end)
+tab:AddTextbox("Namen-Liste", "kill,slap,rainbow", function(text)
+    local list = {}
+    for w in tostring(text):gmatch("[^,]+") do
+        w = w:match("^%s*(.-)%s*$"):lower()
+        if w ~= "" then table.insert(list, w) end
+    end
+    S.Exclude = list
+    if Selected then TouchCount = #CollectTargets() UpdateLabel() end
+end):Set("kill,slap,rainbow")
+tab:AddLabel("Nicht-Modus: Parts überspringen, deren Name (oder Model-Name) ein Wort enthält. Nur-Modus: nur Parts feuern, deren Name genau einem Eintrag entspricht. Groß-/Kleinschreibung egal.")
 
     -- ===== Remotes =====
     tab:AddSection("Remote Events – Suche")
