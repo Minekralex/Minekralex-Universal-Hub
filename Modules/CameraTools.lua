@@ -135,40 +135,7 @@ function CameraTools.Init(Hub)
             fc.Pitch = math.clamp(fc.Pitch - i.Delta.Y * sens, -1.5, 1.5)
         end
     end)
-
-    ------------------------------------------------------------
-    -- Click-Teleport
-    ------------------------------------------------------------
-    local ctpOn, ctpMode = false, UIS.TouchEnabled and MODE_TAP or MODE_CLICK
-    local rayParams = RaycastParams.new()
-    rayParams.FilterType = Enum.RaycastFilterType.Exclude
-
-    local function TeleportTo(pos)
-        local root = getRoot()
-        if not root then return end
-        root.CFrame = CFrame.new(pos + Vector3.new(0, 3.5, 0))
-    end
-
-    Hub:Connect(UIS.InputBegan, function(i, gpe)
-        if gpe or not ctpOn or ctpMode ~= MODE_CLICK then return end
-        if i.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
-        if not (UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.RightControl)) then return end
-        local cam = workspace.CurrentCamera
-        rayParams.FilterDescendantsInstances = {getChar()}
-        local ray = cam:ScreenPointToRay(Mouse.X, Mouse.Y)
-        local hit = workspace:Raycast(ray.Origin, ray.Direction * 5000, rayParams)
-        if hit then TeleportTo(hit.Position) end
-    end)
-
-    Hub:Connect(UIS.TouchTapInWorld, function(pos, processed)
-        if processed or not ctpOn or ctpMode ~= MODE_TAP then return end
-        local cam = workspace.CurrentCamera
-        rayParams.FilterDescendantsInstances = {getChar()}
-        local ray = cam:ScreenPointToRay(pos.X, pos.Y)
-        local hit = workspace:Raycast(ray.Origin, ray.Direction * 5000, rayParams)
-        if hit then TeleportTo(hit.Position) end
-    end)
-
+    
     ------------------------------------------------------------
     -- FPS-Boost
     ------------------------------------------------------------
