@@ -1,6 +1,6 @@
 --[[
     ╔══════════════════════════════════════════════╗
-    ║              MinekralexHubUi v1.2            ║
+    ║              MinekralexHubUi v1.3            ║
     ║  Modulares Hub-UI  |  1 Script  |  Delta OK  ║
     ╚══════════════════════════════════════════════╝
 ]]
@@ -171,16 +171,43 @@ local Body = Create("Frame", {
     Position = UDim2.fromOffset(0, 38), Size = UDim2.new(1, 0, 1, -38),
     BackgroundTransparency = 1, Parent = Window,
 })
-local Sidebar = Create("ScrollingFrame", {
+local PINNED_H = 80 -- Höhe des angehefteten Bereichs (2 Tabs)
+
+local Sidebar = Create("Frame", {
     Size = UDim2.new(0, 130, 1, 0),
     BackgroundColor3 = Theme.Sidebar, BorderSizePixel = 0,
-    ScrollBarThickness = 0, CanvasSize = UDim2.new(),
-    AutomaticCanvasSize = Enum.AutomaticSize.Y,
     Parent = Body,
+})
+
+-- Oben fest: Main + Universal
+local PinnedList = Create("Frame", {
+    Size = UDim2.new(1, 0, 0, PINNED_H),
+    BackgroundTransparency = 1, Parent = Sidebar,
 }, {
     Padding(6),
     Create("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}),
 })
+
+-- Trennlinie
+Create("Frame", {
+    Size = UDim2.new(1, -12, 0, 1), Position = UDim2.fromOffset(6, PINNED_H),
+    BackgroundColor3 = Theme.ElementHi, BorderSizePixel = 0, Parent = Sidebar,
+})
+
+-- Darunter scrollbar: alle Modul-Tabs
+local ModuleTabList = Create("ScrollingFrame", {
+    Size = UDim2.new(1, 0, 1, -(PINNED_H + 2)),
+    Position = UDim2.fromOffset(0, PINNED_H + 2),
+    BackgroundTransparency = 1, BorderSizePixel = 0,
+    ScrollBarThickness = 2, ScrollBarImageColor3 = Theme.Accent,
+    CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    Parent = Sidebar,
+}, {
+    Padding(6),
+    Create("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}),
+})
+
+local PINNED_TABS = {Main = true, Universal = true}
 local Content = Create("Frame", {
     Position = UDim2.fromOffset(130, 0), Size = UDim2.new(1, -130, 1, 0),
     BackgroundTransparency = 1, ClipsDescendants = true, Parent = Body,
@@ -509,7 +536,8 @@ function Hub:CreateTab(name)
         TextColor3 = Theme.SubText, TextXAlignment = Enum.TextXAlignment.Left,
         BackgroundColor3 = Theme.Sidebar, Size = UDim2.new(1, 0, 0, 32),
         AutoButtonColor = false, BorderSizePixel = 0,
-        LayoutOrder = self._tabCounter, Parent = Sidebar,
+        LayoutOrder = self._tabCounter, LayoutOrder = self._tabCounter,
+        Parent = PINNED_TABS[name] and PinnedList or ModuleTabList,
     }, { Corner(6) })
     local indicator = Create("Frame", {
         Size = UDim2.fromOffset(3, 16), Position = UDim2.new(0, 0, 0.5, -8),
@@ -805,6 +833,42 @@ Hub:Connect(RunService.Stepped, function()
             if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
         end
     end
+end
+
+--------------------------------------------------------------------
+-- Click TP (PC: Strg + Linksklick | Mobile: Tippen auf die Welt)
+--------------------------------------------------------------------
+local clickTp = false
+Uni:AddToggle("Click TP", false, function(s) clickTp = s end)
+
+local function doClickTp(x, y)
+    local cam, root = Workspace.CurrentCamera, getRoot()
+    if not cam or not root then return end
+    local ray = cam:ViewportPointToRay(x, y)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {LocalPlayer.Character}
+    local res = Workspace:Raycast(ray.Origin, ray.Direction * 3000, params)
+    if res then
+        local rot = root.CFrame - root.CFrame.Position -- Blickrichtung behalten
+        root.CFrame = CFrame.new(res.Position + Vector3.new(0, 3, 0)) * rot
+    end
+end
+
+-- PC
+Hub:Connect(UIS.InputBegan, function(i, gpe)
+    if gpe or not clickTp then return end
+    if i.UserInputType == Enum.UserInputType.MouseButton1
+    and (UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.RightControl)) then
+        local m = UIS:GetMouseLocation()
+        doClickTp(m.X, m.Y)
+    end
+end)
+
+-- Mobile (Tap auf die Spielwelt, nicht auf UI)
+Hub:Connect(UIS.TouchTap, function(positions, gpe)
+    if gpe or not clickTp or not positions[1] then return end
+    doClickTp(positions[1].X, positions[1].Y)
 end)
 
 --------------------------------------------------------------------
