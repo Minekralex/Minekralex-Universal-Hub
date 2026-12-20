@@ -1,6 +1,6 @@
 --[[
     ╔══════════════════════════════════════════════╗
-    ║              MinekralexHubUi v1.5            ║
+    ║              MinekralexHubUi v1.6            ║
     ║  Modulares Hub-UI  |  1 Script  |  Delta OK  ║
     ╚══════════════════════════════════════════════╝
 
