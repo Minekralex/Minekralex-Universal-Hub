@@ -1,17 +1,21 @@
-local Combat = {}
-Combat.Name = "Combat"
+--[[
+    Combat (für MinekralexHubUi v1.5+)
+]]
 
-function Combat.Init(Hub)
-    local Players    = game:GetService("Players")
-    local RunService = game:GetService("RunService")
-    local UIS        = game:GetService("UserInputService")
-    local Player     = Players.LocalPlayer
+local Combat = {Name = "Combat"}
+
+function Combat.Init(api)
+    local Players     = game:GetService("Players")
+    local RunService  = game:GetService("RunService")
+    local UIS         = game:GetService("UserInputService")
     local HttpService = game:GetService("HttpService")
+    local Player      = Players.LocalPlayer
 
     local HOLD, ALWAYS = "Halten (RMB / Button)", "Immer"
     local PRIO_CENTER, PRIO_DIST, PRIO_HP = "Nächste zur Mitte", "Nächste Distanz", "Niedrigste HP"
     local FIRE_TOOL, FIRE_CLICK, FIRE_BOTH = "Tool:Activate", "mouse1click", "Beides"
     local PART_LIST = {"Head", "UpperTorso", "Torso", "HumanoidRootPart", "LowerTorso"}
+    local DODGE_STEP, DODGE_DASH, DODGE_JUMP = "Sidestep (Teleport)", "Dash (Velocity)", "Sprung"
 
     local S = {
         -- Aimbot
@@ -37,12 +41,25 @@ function Combat.Init(Hub)
         FlingProx = false, FlingRange = 15,
 
         -- Sonstiges
-        Spin = false, SpinSpeed = 30, AntiFling = false,
+        Spin = false, SpinSpeed = 30, AntiFling = false, God = true,
 
         -- Hitbox / Reach / Crosshair
         Hitbox = false, HitSize = 10, HitPart = "HumanoidRootPart", HitTransp = 0.7,
         Reach = false, ReachSize = 15,
         Crosshair = false,
+
+        -- Klick-Position
+        UseClickPos = true, ClickOffY = 0,
+
+        -- Auto-Dodge
+        Dodge = true, DodgeMode = DODGE_STEP,
+        DodgeRange = 45, DodgeMinSpeed = 40, DodgeHitRadius = 6,
+        DodgeDist = 8, DodgeCd = 0.35,
+        DodgeMelee = false, DodgeMeleeRange = 12,
+
+        -- Blickwinkel-Dodge
+        DodgeAim = true, AimTolerance = 5, AimRange = 800,
+        AimNeedTool = false, AimLos = true,
     }
 
     local aimHeld = false
@@ -68,6 +85,27 @@ function Combat.Init(Hub)
     end
 
     ------------------------------------------------------------
+    -- Gespeicherte Daten (modules/Combat.json)
+    ------------------------------------------------------------
+    local data = api.LoadData()
+    local settings = type(data.Settings) == "table" and data.Settings or {}
+    local faSettings = type(data.FullAuto) == "table" and data.FullAuto or {}
+    data.Settings, data.FullAuto = settings, faSettings
+
+    local saveToken = 0
+    local function save() -- gedrosselt, damit Slider-Ziehen nicht ständig schreibt
+        saveToken += 1
+        local t = saveToken
+        task.delay(0.5, function()
+            if t == saveToken then api.SaveData(data) end
+        end)
+    end
+    local function saveNow()
+        saveToken += 1
+        return api.SaveData(data)
+    end
+
+    ------------------------------------------------------------
     -- Filter
     ------------------------------------------------------------
     local function IsFriend(plr)
@@ -89,6 +127,12 @@ function Combat.Init(Hub)
         if S.IgnoreFF and char:FindFirstChildOfClass("ForceField") then return false end
         return true
     end
+
+    local function ApplyIgnore(text)
+        ignoreSet = {}
+        for w in tostring(text):gmatch("[^,%s]+") do ignoreSet[w:lower()] = true end
+    end
+    if type(data.IgnoreNames) == "string" then ApplyIgnore(data.IgnoreNames) end
 
     ------------------------------------------------------------
     -- Zielteil + Sichtprüfung + Zielsuche
@@ -183,46 +227,44 @@ function Combat.Init(Hub)
     end
 
     ------------------------------------------------------------
-    -- Klick-Position (einmal wählen, wird gespeichert)
+    -- Klick-Position (einmal wählen, wird in modules/Combat.json gespeichert)
     ------------------------------------------------------------
-    local SAVE_DIR   = "MinekralexHub"
-    local CLICK_FILE = SAVE_DIR .. "/combat_clickpos.json"
-    local clickPos   = nil -- {x, y} als Anteil der Bildschirmgröße (0..1)
+    local clickPos = nil -- {x, y} als Anteil der Bildschirmgröße (0..1)
     local clickLabel
-    S.UseClickPos, S.ClickOffY = true, 0
 
-    local function hasFS()
-        return type(writefile) == "function" and type(readfile) == "function"
-            and type(isfile) == "function"
-    end
+    do
+        local cp = data.ClickPos
+        if type(cp) == "table" and tonumber(cp.x) and tonumber(cp.y) then
+            clickPos = {x = tonumber(cp.x), y = tonumber(cp.y)}
+        end
+        if type(data.UseClickPos) == "boolean" then S.UseClickPos = data.UseClickPos end
+        if tonumber(data.ClickOffY) then S.ClickOffY = math.clamp(tonumber(data.ClickOffY), -80, 80) end
 
-    local function SaveClickPos()
-        if not hasFS() then return end
-        pcall(function()
-            if type(makefolder) == "function" and type(isfolder) == "function" and not isfolder(SAVE_DIR) then
-                makefolder(SAVE_DIR)
-            end
-            writefile(CLICK_FILE, HttpService:JSONEncode({
-                x = clickPos and clickPos.x, y = clickPos and clickPos.y,
-                use = S.UseClickPos, oy = S.ClickOffY,
-            }))
-        end)
-    end
-
-    local function LoadClickPos()
-        if not hasFS() then return end
-        local ok, data = pcall(function()
-            if isfile(CLICK_FILE) then return HttpService:JSONDecode(readfile(CLICK_FILE)) end
-        end)
-        if ok and type(data) == "table" then
-            if tonumber(data.x) and tonumber(data.y) then
-                clickPos = {x = tonumber(data.x), y = tonumber(data.y)}
-            end
-            if data.use ~= nil then S.UseClickPos = data.use and true or false end
-            if tonumber(data.oy) then S.ClickOffY = tonumber(data.oy) end
+        -- Einmalige Übernahme aus der alten Datei (MinekralexHub/combat_clickpos.json)
+        if not clickPos and type(isfile) == "function" and type(readfile) == "function" then
+            pcall(function()
+                local path = "MinekralexHub/combat_clickpos.json"
+                if not isfile(path) then return end
+                local old = HttpService:JSONDecode(readfile(path))
+                if type(old) ~= "table" then return end
+                if tonumber(old.x) and tonumber(old.y) then
+                    clickPos = {x = tonumber(old.x), y = tonumber(old.y)}
+                end
+                if old.use ~= nil then S.UseClickPos = old.use and true or false end
+                if tonumber(old.oy) then S.ClickOffY = math.clamp(tonumber(old.oy), -80, 80) end
+                data.ClickPos = clickPos
+                data.UseClickPos, data.ClickOffY = S.UseClickPos, S.ClickOffY
+                save()
+            end)
         end
     end
-    LoadClickPos()
+
+    local function StoreClick()
+        data.ClickPos = clickPos -- nil entfernt den Eintrag
+        data.UseClickPos = S.UseClickPos
+        data.ClickOffY = S.ClickOffY
+        save()
+    end
 
     local function ClickLabelText()
         if not clickPos then return "Klick-Position: nicht gesetzt (Standard-Mausposition)" end
@@ -264,7 +306,7 @@ function Combat.Init(Hub)
     Overlay.Active = true
     Overlay.Visible = false
     Overlay.ZIndex = 500
-    Overlay.Parent = Hub.Gui
+    Overlay.Parent = api.Gui
 
     local Marker = Instance.new("Frame")
     Marker.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -274,24 +316,24 @@ function Combat.Init(Hub)
     Marker.Parent = Overlay
     Instance.new("UICorner", Marker).CornerRadius = UDim.new(1, 0)
     local ms = Instance.new("UIStroke", Marker)
-    ms.Color = Color3.fromRGB(84, 200, 110)
     ms.Thickness = 2.5
+    api:AccentProp(ms, "Color")
     for _, sz in ipairs({UDim2.new(1, 0, 0, 2), UDim2.new(0, 2, 1, 0)}) do
         local bar = Instance.new("Frame")
         bar.AnchorPoint = Vector2.new(0.5, 0.5)
         bar.Position = UDim2.fromScale(0.5, 0.5)
         bar.Size = sz
-        bar.BackgroundColor3 = Color3.fromRGB(84, 200, 110)
         bar.BorderSizePixel = 0
         bar.ZIndex = 502
         bar.Parent = Marker
+        api:AccentProp(bar, "BackgroundColor3")
     end
 
     local PickBar = Instance.new("Frame")
     PickBar.AnchorPoint = Vector2.new(0.5, 0)
     PickBar.Position = UDim2.new(0.5, 0, 0, 12)
     PickBar.Size = UDim2.fromOffset(320, 78)
-    PickBar.BackgroundColor3 = Color3.fromRGB(28, 30, 40)
+    PickBar.BackgroundColor3 = api.Theme.Topbar
     PickBar.BorderSizePixel = 0
     PickBar.ZIndex = 510
     PickBar.Parent = Overlay
@@ -301,20 +343,18 @@ function Combat.Init(Hub)
     PickLbl.BackgroundTransparency = 1
     PickLbl.Font = Enum.Font.GothamMedium
     PickLbl.TextSize = 13
-    PickLbl.TextColor3 = Color3.fromRGB(235, 237, 245)
+    PickLbl.TextColor3 = api.Theme.Text
     PickLbl.Text = "Tippe oder ziehe auf die Klick-Stelle"
     PickLbl.Size = UDim2.new(1, -16, 0, 30)
     PickLbl.Position = UDim2.fromOffset(8, 4)
     PickLbl.ZIndex = 511
     PickLbl.Parent = PickBar
 
-    local function PickBtn(text, x, color)
+    local function PickBtn(text, x)
         local b = Instance.new("TextButton")
         b.Text = text
         b.Font = Enum.Font.GothamBold
         b.TextSize = 14
-        b.TextColor3 = Color3.new(1, 1, 1)
-        b.BackgroundColor3 = color
         b.Size = UDim2.fromOffset(144, 32)
         b.Position = UDim2.fromOffset(x, 38)
         b.BorderSizePixel = 0
@@ -323,8 +363,12 @@ function Combat.Init(Hub)
         Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
         return b
     end
-    local OkBtn     = PickBtn("✓ Speichern", 10, Color3.fromRGB(60, 150, 85))
-    local CancelBtn = PickBtn("✕ Abbrechen", 166, Color3.fromRGB(190, 70, 70))
+    local OkBtn = PickBtn("✓ Speichern", 10)
+    OkBtn.TextColor3 = api.Theme.Background
+    api:AccentProp(OkBtn, "BackgroundColor3")
+    local CancelBtn = PickBtn("✕ Abbrechen", 166)
+    CancelBtn.TextColor3 = Color3.new(1, 1, 1)
+    CancelBtn.BackgroundColor3 = api.Theme.Danger
 
     local pickX, pickY = 0, 0
     local picking, dragging = false, false
@@ -351,7 +395,7 @@ function Combat.Init(Hub)
         else SetMarker(vp.X / 2, vp.Y / 2) end
     end
 
-    Hub:Connect(Overlay.InputBegan, function(i)
+    api:Connect(Overlay.InputBegan, function(i)
         if not picking then return end
         if i.UserInputType == Enum.UserInputType.Touch
         or i.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -359,29 +403,30 @@ function Combat.Init(Hub)
             SetMarker(i.Position.X, i.Position.Y)
         end
     end)
-    Hub:Connect(UIS.InputChanged, function(i)
+    api:Connect(UIS.InputChanged, function(i)
         if picking and dragging and (i.UserInputType == Enum.UserInputType.Touch
         or i.UserInputType == Enum.UserInputType.MouseMovement) then
             SetMarker(i.Position.X, i.Position.Y)
         end
     end)
-    Hub:Connect(UIS.InputEnded, function(i)
+    api:Connect(UIS.InputEnded, function(i)
         if i.UserInputType == Enum.UserInputType.Touch
         or i.UserInputType == Enum.UserInputType.MouseButton1 then
             dragging = false
         end
     end)
 
-    Hub:Connect(OkBtn.Activated, function()
+    api:Connect(OkBtn.Activated, function()
         local cam = workspace.CurrentCamera
         local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
         clickPos = {x = pickX / vp.X, y = pickY / vp.Y}
-        SaveClickPos()
+        data.ClickPos, data.UseClickPos, data.ClickOffY = clickPos, S.UseClickPos, S.ClickOffY
+        local ok = saveNow()
         ClosePicker()
         if clickLabel then clickLabel:Set(ClickLabelText()) end
-        Hub:Notify(hasFS() and "Klick-Position gespeichert" or "Klick-Position gesetzt (Executor kann nicht speichern)", 3)
+        api:Notify(ok and "Klick-Position gespeichert" or "Klick-Position gesetzt (Executor kann nicht speichern)", 3)
     end)
-    Hub:Connect(CancelBtn.Activated, ClosePicker)
+    api:Connect(CancelBtn.Activated, ClosePicker)
 
     ------------------------------------------------------------
     -- Schießen
@@ -412,18 +457,19 @@ function Combat.Init(Hub)
     Circle.Position = UDim2.fromScale(0.5, 0.5)
     Circle.BackgroundTransparency = 1
     Circle.Visible = false
-    Circle.Parent = Hub.Gui
+    Circle.Parent = api.Gui
     Instance.new("UICorner", Circle).CornerRadius = UDim.new(1, 0)
     local cs = Instance.new("UIStroke", Circle)
-    cs.Color = Color3.fromRGB(84, 200, 110)
     cs.Thickness = 1.5
+    api:AccentProp(cs, "Color") -- FOV-Kreis folgt der Akzentfarbe
 
     local Line = Instance.new("Frame")
     Line.AnchorPoint = Vector2.new(0.5, 0.5)
     Line.BackgroundColor3 = Color3.fromRGB(255, 80, 80)
     Line.BorderSizePixel = 0
     Line.Visible = false
-    Line.Parent = Hub.Gui
+    Line.Parent = api.Gui
+    Line:SetAttribute("NoRecolor", true)
 
     local Mark = Instance.new("Highlight")
     Mark.FillColor = Color3.fromRGB(255, 80, 80)
@@ -440,27 +486,36 @@ function Combat.Init(Hub)
     AimBtn.Text = "Aim"
     AimBtn.Font = Enum.Font.GothamBold
     AimBtn.TextSize = 14
-    AimBtn.TextColor3 = Color3.new(1, 1, 1)
-    AimBtn.BackgroundColor3 = Color3.fromRGB(40, 42, 56)
     AimBtn.BackgroundTransparency = 0.2
     AimBtn.AnchorPoint = Vector2.new(1, 0.5)
     AimBtn.Position = UDim2.new(1, -170, 0.5, 0)
     AimBtn.Size = UDim2.fromOffset(60, 60)
+    AimBtn.AutoButtonColor = false
     AimBtn.BorderSizePixel = 0
     AimBtn.Visible = false
-    AimBtn.Parent = Hub.Gui
+    AimBtn:SetAttribute("NoRecolor", true) -- Farben setzt PaintAimBtn selbst
+    AimBtn.Parent = api.Gui
     Instance.new("UICorner", AimBtn).CornerRadius = UDim.new(0, 30)
+
+    local function PaintAimBtn()
+        local T = api.Theme
+        AimBtn.BackgroundColor3 = aimHeld and T.Accent or T.Element
+        AimBtn.TextColor3 = aimHeld and T.Background or T.Text
+    end
+    PaintAimBtn()
+    api:OnSchemeChanged(PaintAimBtn)
 
     local function UpdateBtn()
         AimBtn.Visible = S.Aim and S.AimMode == HOLD and UIS.TouchEnabled
+        PaintAimBtn()
     end
-    Hub:Connect(AimBtn.Activated, function()
+    api:Connect(AimBtn.Activated, function()
         aimHeld = not aimHeld
-        AimBtn.BackgroundColor3 = aimHeld and Color3.fromRGB(84, 200, 110) or Color3.fromRGB(40, 42, 56)
+        PaintAimBtn()
     end)
 
     local aimKey, rageKey
-    Hub:Connect(UIS.InputBegan, function(i, gpe)
+    api:Connect(UIS.InputBegan, function(i, gpe)
         if gpe then return end
         if i.UserInputType == Enum.UserInputType.MouseButton2 and S.AimMode == HOLD then
             aimHeld = true
@@ -470,7 +525,7 @@ function Combat.Init(Hub)
             if rageKey and i.KeyCode == rageKey and rageToggle then rageToggle:Set(not rageToggle:Get()) end
         end
     end)
-    Hub:Connect(UIS.InputEnded, function(i)
+    api:Connect(UIS.InputEnded, function(i)
         if i.UserInputType == Enum.UserInputType.MouseButton2 and S.AimMode == HOLD then
             aimHeld = false
         end
@@ -479,7 +534,7 @@ function Combat.Init(Hub)
     ------------------------------------------------------------
     -- Haupt-Loop
     ------------------------------------------------------------
-    Hub:Connect(RunService.RenderStepped, function(dt)
+    api:Connect(RunService.RenderStepped, function(dt)
         local cam = workspace.CurrentCamera
         if not cam then return end
 
@@ -568,14 +623,14 @@ function Combat.Init(Hub)
     ------------------------------------------------------------
     -- Spinbot + Selbstschutz
     ------------------------------------------------------------
-    Hub:Connect(RunService.Heartbeat, function()
+    api:Connect(RunService.Heartbeat, function()
         if S.Spin then
             local root = getRoot()
             if root then root.CFrame = root.CFrame * CFrame.Angles(0, math.rad(S.SpinSpeed), 0) end
         end
     end)
 
-    Hub:Connect(RunService.Stepped, function()
+    api:Connect(RunService.Stepped, function()
         if not S.AntiFling or S.Fling then return end
         local root = getRoot()
         if root and (root.AssemblyAngularVelocity.Magnitude > 100
@@ -651,7 +706,7 @@ function Combat.Init(Hub)
         end)
     end
 
-    Hub:Connect(Player.CharacterAdded, function()
+    api:Connect(Player.CharacterAdded, function()
         if S.Fling then
             task.wait(0.8)
             if S.Fling then PlayAnim() end
@@ -661,13 +716,6 @@ function Combat.Init(Hub)
     ------------------------------------------------------------
     -- Auto-Dodge (Projektile + optional Nahkampf)
     ------------------------------------------------------------
-    local DODGE_STEP, DODGE_DASH, DODGE_JUMP = "Sidestep (Teleport)", "Dash (Velocity)", "Sprung"
-    -- FIX: S.Dodge startet jetzt mit true, passend zum UI-Schalter "Auto-Dodge" (Standard: an)
-    S.Dodge, S.DodgeMode = true, DODGE_STEP
-    S.DodgeRange, S.DodgeMinSpeed, S.DodgeHitRadius = 45, 40, 6
-    S.DodgeDist, S.DodgeCd = 8, 0.35
-    S.DodgeMelee, S.DodgeMeleeRange = false, 12
-
     local lastDodge, dodgeCount, dodgeAcc = 0, 0, 0
     local dodgeLabel
     local overlap = OverlapParams.new()
@@ -756,8 +804,6 @@ function Combat.Init(Hub)
     end
 
     -- Blickwinkel-Modus: weicht aus, sobald ein Gegner mit seiner Blicklinie auf dich zielt
-    S.DodgeAim, S.AimTolerance, S.AimRange = true, 5, 800
-    S.AimNeedTool, S.AimLos = false, true
     local aimLabel, lastAimName = nil, nil
 
     local function SetAimLabel(name)
@@ -813,7 +859,7 @@ function Combat.Init(Hub)
         return bestDir
     end
 
-    Hub:Connect(RunService.Heartbeat, function(dt)
+    api:Connect(RunService.Heartbeat, function(dt)
         if not (S.Dodge or S.DodgeAim) then SetAimLabel(nil) return end
         dodgeAcc += dt
         if dodgeAcc < 0.05 then return end
@@ -838,8 +884,6 @@ function Combat.Init(Hub)
     ------------------------------------------------------------
     -- Godmode (clientseitig: Health ständig auffüllen, Todes-Zustände sperren)
     ------------------------------------------------------------
-    S.God = false
-
     local function ApplyGodStates(hum, enabled)
         pcall(function()
             hum:SetStateEnabled(Enum.HumanoidStateType.Dead, enabled)
@@ -854,7 +898,7 @@ function Combat.Init(Hub)
         if hum then ApplyGodStates(hum, not S.God) end
     end
 
-    Hub:Connect(RunService.Heartbeat, function()
+    api:Connect(RunService.Heartbeat, function()
         if not S.God then return end
         local hum = getHum()
         if hum and hum.Health > 0 and hum.Health < hum.MaxHealth then
@@ -862,7 +906,7 @@ function Combat.Init(Hub)
         end
     end)
 
-    Hub:Connect(Player.CharacterAdded, function(char)
+    api:Connect(Player.CharacterAdded, function(char)
         if S.God then
             local hum = char:WaitForChild("Humanoid", 10)
             if hum and S.God then ApplyGodStates(hum, false) end
@@ -946,7 +990,7 @@ function Combat.Init(Hub)
     end
 
     local hitAcc = 0
-    Hub:Connect(RunService.Heartbeat, function(dt)
+    api:Connect(RunService.Heartbeat, function(dt)
         hitAcc += dt
         if hitAcc < 0.2 then return end
         hitAcc = 0
@@ -963,15 +1007,15 @@ function Combat.Init(Hub)
     Cross.Size = UDim2.fromOffset(14, 14)
     Cross.BackgroundTransparency = 1
     Cross.Visible = false
-    Cross.Parent = Hub.Gui
+    Cross.Parent = api.Gui
     for _, sz in ipairs({UDim2.new(1, 0, 0, 2), UDim2.new(0, 2, 1, 0)}) do
         local bar = Instance.new("Frame")
         bar.AnchorPoint = Vector2.new(0.5, 0.5)
         bar.Position = UDim2.fromScale(0.5, 0.5)
         bar.Size = sz
-        bar.BackgroundColor3 = Color3.fromRGB(84, 200, 110)
         bar.BorderSizePixel = 0
         bar.Parent = Cross
+        api:AccentProp(bar, "BackgroundColor3") -- Crosshair folgt der Akzentfarbe
     end
 
     ------------------------------------------------------------
@@ -979,8 +1023,8 @@ function Combat.Init(Hub)
     ------------------------------------------------------------
     local FA = {
         Active = false,
-        Autostart = false,     -- true = startet automatisch nach dem Laden
-        Height = 70,         -- Steighöhe (Studs)
+        Autostart = false,    -- true = startet automatisch nach dem Laden
+        Height = 70,          -- Steighöhe (Studs)
         ClimbSpeed = 80,
         Speed = 60,           -- Vorwärtsgeschwindigkeit
         ForwardTime = 0.6,    -- Sekunden vorwärts, danach Hover
@@ -989,7 +1033,6 @@ function Combat.Init(Hub)
         Pitch = 20,           -- Blick leicht nach vorne unten (Grad)
         StopKey = Enum.KeyCode.End,
     }
-    -- FIX: faStartY ist jetzt lokal deklariert (vorher versehentlich global)
     local faBV, faDir, faPhase, faT, faSide, faNext, faSaved, faStartY
     local faToggle, faStopBtn
     faT, faSide, faNext = 0, 1, 1.2
@@ -1000,6 +1043,9 @@ function Combat.Init(Hub)
             if k.Name:lower() == t then return k end
         end
         return nil
+    end
+    if type(faSettings.StopKey) == "string" then
+        FA.StopKey = ParseKey(faSettings.StopKey) or FA.StopKey
     end
 
     local function FA_Setup()
@@ -1023,7 +1069,7 @@ function Combat.Init(Hub)
     local function FA_Start()
         if FA.Active then return end
         if not FA_Setup() then
-            Hub:Notify("Full-Auto: Charakter noch nicht bereit", 3)
+            api:Notify("Full-Auto: Charakter noch nicht bereit", 3)
             return
         end
         FA.Active = true
@@ -1037,7 +1083,7 @@ function Combat.Init(Hub)
         S.DodgeMode = DODGE_STEP      -- Teleport-Ausweichen passt zum Fliegen
         if rageToggle then rageToggle:Set(true) else S.Rage = true; UpdateCircle() end
         if faStopBtn then faStopBtn.Visible = true end
-        Hub:Notify("Full-Auto AN – Stopp: " .. FA.StopKey.Name .. " oder Button", 4)
+        api:Notify("Full-Auto AN – Stopp: " .. FA.StopKey.Name .. " oder Button", 4)
     end
 
     local function FA_Stop()
@@ -1056,7 +1102,7 @@ function Combat.Init(Hub)
             if rageToggle then rageToggle:Set(faSaved.Rage) else S.Rage = faSaved.Rage end
         end
         if faStopBtn then faStopBtn.Visible = false end
-        Hub:Notify("Full-Auto AUS", 2)
+        api:Notify("Full-Auto AUS", 2)
     end
 
     -- Kamera schaut leicht nach vorne unten, solange Rage kein Ziel hat
@@ -1069,7 +1115,7 @@ function Combat.Init(Hub)
     end
 
     -- Flug: hoch -> vorwärts -> in der Luft stehen + seitlich pendeln
-    Hub:Connect(RunService.Heartbeat, function(dt)
+    api:Connect(RunService.Heartbeat, function(dt)
         if not FA.Active then return end
         local root, hum = getRoot(), getHum()
         if not root or not hum or hum.Health <= 0 then return end
@@ -1100,7 +1146,7 @@ function Combat.Init(Hub)
     end)
 
     -- Noclip
-    Hub:Connect(RunService.Stepped, function()
+    api:Connect(RunService.Stepped, function()
         if not FA.Active then return end
         local c = getChar()
         if not c then return end
@@ -1110,7 +1156,7 @@ function Combat.Init(Hub)
     end)
 
     -- Stopp-Taste
-    Hub:Connect(UIS.InputBegan, function(i, gpe)
+    api:Connect(UIS.InputBegan, function(i, gpe)
         if gpe or UIS:GetFocusedTextBox() then return end
         if i.UserInputType == Enum.UserInputType.Keyboard and i.KeyCode == FA.StopKey and FA.Active then
             if faToggle then faToggle:Set(false) else FA_Stop() end
@@ -1123,26 +1169,35 @@ function Combat.Init(Hub)
     faStopBtn.Font = Enum.Font.GothamBold
     faStopBtn.TextSize = 14
     faStopBtn.TextColor3 = Color3.new(1, 1, 1)
-    faStopBtn.BackgroundColor3 = Color3.fromRGB(190, 70, 70)
+    faStopBtn.BackgroundColor3 = api.Theme.Danger
     faStopBtn.AnchorPoint = Vector2.new(0.5, 0)
     faStopBtn.Position = UDim2.new(0.5, 0, 0, 8)
     faStopBtn.Size = UDim2.fromOffset(150, 34)
     faStopBtn.BorderSizePixel = 0
     faStopBtn.Visible = false
     faStopBtn.ZIndex = 50
-    faStopBtn.Parent = Hub.Gui
+    faStopBtn.Parent = api.Gui
     Instance.new("UICorner", faStopBtn).CornerRadius = UDim.new(0, 8)
-    Hub:Connect(faStopBtn.Activated, function()
+    api:Connect(faStopBtn.Activated, function()
         if faToggle then faToggle:Set(false) else FA_Stop() end
     end)
 
-    Hub:OnUnload(function()
+    ------------------------------------------------------------
+    -- Unload
+    ------------------------------------------------------------
+    api:OnUnload(function()
+        saveToken += 1 -- ausstehendes Speichern verwerfen und direkt schreiben
+        api.SaveData(data)
         FA_Stop()
         if faStopBtn then faStopBtn:Destroy() end
         StopFling()
         S.God = false
         local gh = getHum()
         if gh then ApplyGodStates(gh, true) end
+        if S.Spin then
+            S.Spin = false
+            if gh and origAutoRotate ~= nil then gh.AutoRotate = origAutoRotate end
+        end
         RestoreHitboxes()
         RestoreReach()
         Circle:Destroy()
@@ -1156,7 +1211,40 @@ function Combat.Init(Hub)
     ------------------------------------------------------------
     -- UI
     ------------------------------------------------------------
-    local tab = Hub:CreateTab("Combat")
+    local tab = api:CreateTab("Combat")
+
+    -- Helfer: Wert aus der Speicherdatei übernehmen, Änderungen speichern
+    local function store(tbl) return tbl == FA and faSettings or settings end
+    local function remember(tbl, key, v)
+        tbl[key] = v
+        store(tbl)[key] = v
+        save()
+    end
+    local function numSlider(text, min, max, key, step, cb, tbl)
+        tbl = tbl or S
+        local saved = store(tbl)[key]
+        if type(saved) == "number" then tbl[key] = math.clamp(saved, min, max) end
+        return tab:AddSlider(text, min, max, tbl[key], function(x)
+            remember(tbl, key, x)
+            if cb then cb(x) end
+        end, step)
+    end
+    local function choice(text, options, key, cb)
+        local saved = settings[key]
+        if type(saved) == "string" and table.find(options, saved) then S[key] = saved end
+        return tab:AddDropdown(text, options, S[key], function(x)
+            remember(S, key, x)
+            if cb then cb(x) end
+        end)
+    end
+    local function flag(text, key, cb)
+        local saved = settings[key]
+        if type(saved) == "boolean" then S[key] = saved end
+        return tab:AddToggle(text, S[key], function(x)
+            remember(S, key, x)
+            if cb then cb(x) end
+        end)
+    end
 
     tab:AddSection("Status")
     targetLabel = tab:AddLabel("Ziel: –")
@@ -1167,67 +1255,80 @@ function Combat.Init(Hub)
         if not v then aimHeld = false end
         UpdateCircle(); UpdateBtn()
     end)
-    tab:AddDropdown("Aktivierung", {HOLD, ALWAYS}, S.AimMode, function(v)
-        S.AimMode = v; aimHeld = false; UpdateBtn()
+    choice("Aktivierung", {HOLD, ALWAYS}, "AimMode", function()
+        aimHeld = false; UpdateBtn()
     end)
-    tab:AddToggle("Nur im Sichtfeld (On-Screen)", true, function(v) S.OnlyInView = v end)
-    tab:AddDropdown("Zielteil", {"Head", "UpperTorso", "Torso", "HumanoidRootPart", "Nächster Teil", "Zufällig"},
-        S.Part, function(v) S.Part = v end)
-    tab:AddDropdown("Priorität", {PRIO_CENTER, PRIO_DIST, PRIO_HP}, S.Priority, function(v) S.Priority = v end)
-    tab:AddSlider("FOV-Radius", 30, 800, S.Fov, function(v) S.Fov = v; UpdateCircle() end, 5)
-    tab:AddToggle("FOV-Kreis anzeigen", true, function(v) S.ShowFov = v; UpdateCircle() end)
-    tab:AddSlider("Smoothing (1 = Snap)", 1, 20, S.Smooth, function(v) S.Smooth = v end, 1)
-    tab:AddSlider("Prediction (s)", 0, 0.5, S.Predict, function(v) S.Predict = v end, 0.01)
-    tab:AddSlider("Max. Distanz", 50, 3000, S.MaxDist, function(v) S.MaxDist = v end, 50)
-    tab:AddToggle("Sticky Target (Ziel behalten)", false, function(v) S.Sticky = v; stickyPlr = nil end)
-    tab:AddToggle("Wall-Check", true, function(v) S.WallCheck = v end)
+    flag("Nur im Sichtfeld (On-Screen)", "OnlyInView")
+    choice("Zielteil", {"Head", "UpperTorso", "Torso", "HumanoidRootPart", "Nächster Teil", "Zufällig"}, "Part")
+    choice("Priorität", {PRIO_CENTER, PRIO_DIST, PRIO_HP}, "Priority")
+    numSlider("FOV-Radius", 30, 800, "Fov", 5, UpdateCircle)
+    flag("FOV-Kreis anzeigen", "ShowFov", UpdateCircle)
+    numSlider("Smoothing (1 = Snap)", 1, 20, "Smooth", 1)
+    numSlider("Prediction (s)", 0, 0.5, "Predict", 0.01)
+    numSlider("Max. Distanz", 50, 3000, "MaxDist", 50)
+    flag("Sticky Target (Ziel behalten)", "Sticky", function() stickyPlr = nil end)
+    flag("Wall-Check", "WallCheck")
 
     tab:AddSection("Filter")
-    tab:AddToggle("Team ignorieren", true, function(v) S.TeamCheck = v end)
-    tab:AddToggle("Freunde ignorieren", false, function(v) S.IgnoreFriends = v end)
-    tab:AddToggle("Spieler mit ForceField ignorieren", true, function(v) S.IgnoreFF = v end)
-    tab:AddTextbox("Ignorieren (Namen)", "name1, name2", function(t)
-        ignoreSet = {}
-        for w in tostring(t):gmatch("[^,%s]+") do ignoreSet[w:lower()] = true end
+    flag("Team ignorieren", "TeamCheck")
+    flag("Freunde ignorieren", "IgnoreFriends")
+    flag("Spieler mit ForceField ignorieren", "IgnoreFF")
+    local ignoreBox = tab:AddTextbox("Ignorieren (Namen)", "name1, name2", function(t)
+        ApplyIgnore(t)
+        data.IgnoreNames = tostring(t)
+        save()
     end)
+    if type(data.IgnoreNames) == "string" and data.IgnoreNames ~= "" then
+        pcall(function() ignoreBox:Set(data.IgnoreNames, true) end)
+    end
 
     tab:AddSection("Rage")
     rageToggle = tab:AddToggle("Rage-Modus", false, function(v) S.Rage = v; UpdateCircle() end)
-    tab:AddToggle("Auto-Fire", true, function(v) S.RageFire = v end)
-    tab:AddSlider("Schüsse pro Sekunde", 1, 30, S.RageRate, function(v) S.RageRate = v end, 1)
-    tab:AddToggle("Wall-Check (Rage)", true, function(v) S.RageWall = v end)
-    tab:AddLabel("Rage: Snap auf das nächste Ziel, ohne FOV und ohne Smoothing.")
+    flag("Auto-Fire", "RageFire")
+    numSlider("Schüsse pro Sekunde", 1, 30, "RageRate", 1)
+    flag("Wall-Check (Rage)", "RageWall")
+    tab:AddParagraph("Rage", "Snap auf das nächste Ziel, ohne FOV und ohne Smoothing.")
 
     tab:AddSection("Autoshoot")
     tab:AddToggle("Autoshoot (Triggerbot)", false, function(v) S.Auto = v; acquiredAt = nil end)
-    tab:AddSlider("Trigger-Radius (px)", 5, 300, S.AutoRadius, function(v) S.AutoRadius = v end, 5)
-    tab:AddSlider("Reaktionszeit (ms)", 0, 500, S.AutoDelay, function(v) S.AutoDelay = v end, 10)
-    tab:AddSlider("Schussrate (pro s)", 1, 30, S.AutoRate, function(v) S.AutoRate = v end, 1)
-    tab:AddToggle("Nur wenn Aim aktiv", false, function(v) S.AutoNeedsAim = v end)
-    tab:AddDropdown("Feuer-Methode", {FIRE_TOOL, FIRE_CLICK, FIRE_BOTH}, S.FireMethod, function(v) S.FireMethod = v end)
-    tab:AddToggle("Tool automatisch ausrüsten", false, function(v) S.AutoEquip = v end)
+    numSlider("Trigger-Radius (px)", 5, 300, "AutoRadius", 5)
+    numSlider("Reaktionszeit (ms)", 0, 500, "AutoDelay", 10)
+    numSlider("Schussrate (pro s)", 1, 30, "AutoRate", 1)
+    flag("Nur wenn Aim aktiv", "AutoNeedsAim")
+    choice("Feuer-Methode", {FIRE_TOOL, FIRE_CLICK, FIRE_BOTH}, "FireMethod")
+    flag("Tool automatisch ausrüsten", "AutoEquip")
 
     tab:AddSection("Visuals")
-    tab:AddToggle("Ziel markieren", true, function(v) S.Mark = v end)
-    tab:AddToggle("Snapline zum Ziel", false, function(v) S.Snapline = v end)
+    flag("Ziel markieren", "Mark")
+    flag("Snapline zum Ziel", "Snapline")
 
-    tab:AddSection("Tasten (PC)")
-    tab:AddTextbox("Aimbot-Taste", "z.B. Q", function(t)
-        local ok, k = pcall(function() return Enum.KeyCode[tostring(t):upper()] end)
-        aimKey = ok and k or nil
-    end)
-    tab:AddTextbox("Rage-Taste", "z.B. R", function(t)
-        local ok, k = pcall(function() return Enum.KeyCode[tostring(t):upper()] end)
-        rageKey = ok and k or nil
-    end)
+    tab:AddSection("Tasten (PC)", true)
+    local function KeyBox(text, placeholder, dataKey, assign)
+        local function apply(t)
+            local ok, k = pcall(function() return Enum.KeyCode[tostring(t):upper()] end)
+            assign(ok and k or nil)
+        end
+        local saved = data[dataKey]
+        if type(saved) == "string" and saved ~= "" then apply(saved) end
+        local box = tab:AddTextbox(text, placeholder, function(t)
+            apply(t)
+            data[dataKey] = tostring(t)
+            save()
+        end)
+        if type(saved) == "string" and saved ~= "" then
+            pcall(function() box:Set(saved, true) end)
+        end
+    end
+    KeyBox("Aimbot-Taste", "z.B. Q", "AimKeyName", function(k) aimKey = k end)
+    KeyBox("Rage-Taste", "z.B. R", "RageKeyName", function(k) rageKey = k end)
 
-    tab:AddSection("Fling")
+    tab:AddSection("Fling", true)
     tab:AddToggle("Walk-Fling", false, function(v)
         if v then S.Fling = true; StartFling() else StopFling() end
     end)
-    tab:AddSlider("Stärke", 1000, 100000, S.FlingPower, function(v) S.FlingPower = v end, 1000)
-    tab:AddToggle("Nur wenn Spieler in der Nähe", false, function(v) S.FlingProx = v end)
-    tab:AddSlider("Nähe-Radius (Studs)", 5, 60, S.FlingRange, function(v) S.FlingRange = v end, 1)
+    numSlider("Stärke", 1000, 100000, "FlingPower", 1000)
+    flag("Nur wenn Spieler in der Nähe", "FlingProx")
+    numSlider("Nähe-Radius (Studs)", 5, 60, "FlingRange", 1)
     tab:AddTextbox("Animation-ID (optional)", "z.B. 133566007754001", function(t)
         S.AnimId = tostring(t or "")
         if S.Fling then PlayAnim() end
@@ -1242,111 +1343,119 @@ function Combat.Init(Hub)
             elseif origAutoRotate ~= nil then hum.AutoRotate = origAutoRotate end
         end
     end)
-    tab:AddSlider("Spin-Speed (°/Frame)", 5, 90, S.SpinSpeed, function(v) S.SpinSpeed = v end, 1)
+    numSlider("Spin-Speed (°/Frame)", 5, 90, "SpinSpeed", 1)
     tab:AddToggle("Anti-Fling (selbst)", false, function(v) S.AntiFling = v end)
-    tab:AddToggle("Godmode (clientseitig)", true, SetGod)
-    -- FIX: Godmode-Schalter steht im UI auf "an", also auch intern aktivieren
-    SetGod(true)
+    flag("Godmode (clientseitig)", "God", SetGod)
+    SetGod(S.God) -- gespeicherten bzw. Standardzustand (an) sofort anwenden
 
-    tab:AddSection("Hitbox-Erweiterung")
+    tab:AddSection("Hitbox-Erweiterung", true)
     tab:AddToggle("Hitbox Expander", false, function(v)
         S.Hitbox = v
         if v then UpdateHitboxes() else RestoreHitboxes() end
     end)
-    tab:AddDropdown("Hitbox-Teil", {"HumanoidRootPart", "Head"}, S.HitPart, function(v)
+    choice("Hitbox-Teil", {"HumanoidRootPart", "Head"}, "HitPart", function()
         RestoreHitboxes()
-        S.HitPart = v
         if S.Hitbox then UpdateHitboxes() end
     end)
-    tab:AddSlider("Hitbox-Größe", 2, 40, S.HitSize, function(v)
-        S.HitSize = v
+    numSlider("Hitbox-Größe", 2, 40, "HitSize", 1, function()
         if S.Hitbox then UpdateHitboxes() end
-    end, 1)
-    tab:AddSlider("Transparenz", 0, 1, S.HitTransp, function(v)
-        S.HitTransp = v
+    end)
+    numSlider("Transparenz", 0, 1, "HitTransp", 0.05, function()
         if S.Hitbox then UpdateHitboxes() end
-    end, 0.05)
-    tab:AddLabel("Team-, Freunde-, ForceField- und Namensfilter gelten auch für die Hitbox.")
+    end)
+    tab:AddParagraph("Filter", "Team-, Freunde-, ForceField- und Namensfilter gelten auch für die Hitbox.")
 
-    tab:AddSection("Tool-Reach")
+    tab:AddSection("Tool-Reach", true)
     tab:AddToggle("Reach (Handle vergrößern)", false, function(v)
         S.Reach = v
         if v then UpdateReach() else RestoreReach() end
     end)
-    tab:AddSlider("Reach-Größe", 5, 60, S.ReachSize, function(v)
-        S.ReachSize = v
+    numSlider("Reach-Größe", 5, 60, "ReachSize", 1, function()
         if S.Reach then UpdateReach() end
-    end, 1)
-
-    tab:AddSection("HUD")
-    tab:AddToggle("Crosshair", false, function(v)
-        S.Crosshair = v
-        Cross.Visible = v
     end)
 
-    tab:AddSection("Klick-Position (mouse1click)")
+    tab:AddSection("HUD")
+    flag("Crosshair", "Crosshair", function(v) Cross.Visible = v end)
+    Cross.Visible = S.Crosshair
+
+    tab:AddSection("Klick-Position (mouse1click)", true)
     clickLabel = tab:AddLabel(ClickLabelText())
     tab:AddButton("Klick-Position wählen", OpenPicker)
     tab:AddToggle("Gespeicherte Position nutzen", S.UseClickPos, function(v)
         S.UseClickPos = v
-        SaveClickPos()
+        StoreClick()
     end)
     tab:AddSlider("Y-Offset (px)", -80, 80, S.ClickOffY, function(v)
         S.ClickOffY = v
-        SaveClickPos()
+        StoreClick()
     end, 1)
     tab:AddButton("Test-Klick", function()
-        if ClickAt() then Hub:Notify("Klick ausgeführt", 1.5)
-        else Hub:Notify("Klick nicht möglich (Executor unterstützt weder VirtualInputManager noch mouse1click)", 4) end
+        if ClickAt() then api:Notify("Klick ausgeführt", 1.5)
+        else api:Notify("Klick nicht möglich (Executor unterstützt weder VirtualInputManager noch mouse1click)", 4) end
     end)
     tab:AddButton("Position löschen", function()
         clickPos = nil
-        SaveClickPos()
+        StoreClick()
         clickLabel:Set(ClickLabelText())
-        Hub:Notify("Klick-Position gelöscht", 2)
+        api:Notify("Klick-Position gelöscht", 2)
     end)
-    tab:AddLabel("Gilt für Autoshoot und Rage, wenn die Feuer-Methode mouse1click oder Beides ist.")
+    tab:AddParagraph("Hinweis", "Gilt für Autoshoot und Rage, wenn die Feuer-Methode mouse1click oder Beides ist.")
 
     tab:AddSection("Auto-Dodge")
-    tab:AddToggle("Auto-Dodge", true, function(v) S.Dodge = v end)
-    tab:AddDropdown("Ausweich-Art", {DODGE_STEP, DODGE_DASH, DODGE_JUMP}, S.DodgeMode, function(v) S.DodgeMode = v end)
-    tab:AddSlider("Erkennungs-Radius", 10, 100, S.DodgeRange, function(v) S.DodgeRange = v end, 1)
-    tab:AddSlider("Min. Projektil-Speed", 10, 300, S.DodgeMinSpeed, function(v) S.DodgeMinSpeed = v end, 5)
-    tab:AddSlider("Trefferradius", 2, 20, S.DodgeHitRadius, function(v) S.DodgeHitRadius = v end, 1)
-    tab:AddSlider("Ausweich-Distanz/Stärke", 3, 25, S.DodgeDist, function(v) S.DodgeDist = v end, 1)
-    tab:AddSlider("Cooldown (s)", 0.1, 2, S.DodgeCd, function(v) S.DodgeCd = v end, 0.05)
-    tab:AddToggle("Auch Nahkampf ausweichen", false, function(v) S.DodgeMelee = v end)
-    tab:AddSlider("Nahkampf-Reichweite", 4, 30, S.DodgeMeleeRange, function(v) S.DodgeMeleeRange = v end, 1)
+    flag("Auto-Dodge", "Dodge")
+    choice("Ausweich-Art", {DODGE_STEP, DODGE_DASH, DODGE_JUMP}, "DodgeMode")
+    numSlider("Erkennungs-Radius", 10, 100, "DodgeRange", 1)
+    numSlider("Min. Projektil-Speed", 10, 300, "DodgeMinSpeed", 5)
+    numSlider("Trefferradius", 2, 20, "DodgeHitRadius", 1)
+    numSlider("Ausweich-Distanz/Stärke", 3, 25, "DodgeDist", 1)
+    numSlider("Cooldown (s)", 0.1, 2, "DodgeCd", 0.05)
+    flag("Auch Nahkampf ausweichen", "DodgeMelee")
+    numSlider("Nahkampf-Reichweite", 4, 30, "DodgeMeleeRange", 1)
     dodgeLabel = tab:AddLabel("Ausweichmanöver: 0")
 
     tab:AddSection("Blickwinkel-Dodge (vor dem Schuss)")
-    tab:AddToggle("Blickwinkel-Modus", true, function(v)
-        S.DodgeAim = v
+    flag("Blickwinkel-Modus", "DodgeAim", function(v)
         if not v then SetAimLabel(nil) end
     end)
-    tab:AddSlider("Toleranz zur Blicklinie (Studs)", 2, 15, S.AimTolerance, function(v) S.AimTolerance = v end, 1)
-    tab:AddSlider("Max. Gegner-Distanz", 20, 2000, S.AimRange, function(v) S.AimRange = v end, 10)
-    tab:AddToggle("Nur Gegner mit Tool", false, function(v) S.AimNeedTool = v end)
-    tab:AddToggle("Nur bei freier Sicht (Line of Sight)", true, function(v) S.AimLos = v end)
+    numSlider("Toleranz zur Blicklinie (Studs)", 2, 15, "AimTolerance", 1)
+    numSlider("Max. Gegner-Distanz", 20, 2000, "AimRange", 10)
+    flag("Nur Gegner mit Tool", "AimNeedTool")
+    flag("Nur bei freier Sicht (Line of Sight)", "AimLos")
     aimLabel = tab:AddLabel("Anvisiert von: –")
-    tab:AddLabel("Der Modus läuft auch ohne den Auto-Dodge-Schalter. Ausweich-Art, Distanz und Cooldown werden geteilt. Stelle die Distanz größer als die Toleranz ein.")
+    tab:AddParagraph("Hinweis",
+        "Der Modus läuft auch ohne den Auto-Dodge-Schalter. Ausweich-Art, Distanz und Cooldown werden geteilt. "
+        .. "Stelle die Distanz größer als die Toleranz ein.")
 
-    tab:AddSection("Full-Auto")
+    tab:AddSection("Full-Auto", true)
     faToggle = tab:AddToggle("Full-Auto-Modus", false, function(v)
         if v then FA_Start() else FA_Stop() end
     end)
-    tab:AddTextbox("Stopp-Taste", "End", function(t)
+    local stopBox = tab:AddTextbox("Stopp-Taste", "End", function(t)
         local k = ParseKey(t)
-        if k then FA.StopKey = k; Hub:Notify("Stopp-Taste: " .. k.Name, 2) end
+        if k then
+            FA.StopKey = k
+            faSettings.StopKey = k.Name
+            save()
+            api:Notify("Stopp-Taste: " .. k.Name, 2)
+        end
     end)
-    tab:AddSlider("Flughöhe (Studs)", 20, 500, FA.Height, function(v) FA.Height = v end, 10)
-    tab:AddSlider("Steiggeschwindigkeit", 20, 150, FA.ClimbSpeed, function(v) FA.ClimbSpeed = v end, 5)
-    tab:AddSlider("Vorwärts-Zeit (s)", 0, 5, FA.ForwardTime, function(v) FA.ForwardTime = v end, 0.1)
-    tab:AddSlider("Vorwärts-Speed", 10, 150, FA.Speed, function(v) FA.Speed = v end, 5)
-    tab:AddSlider("Seiten-Speed", 10, 120, FA.StrafeSpeed, function(v) FA.StrafeSpeed = v end, 5)
-    tab:AddSlider("Seitenwechsel (s)", 0.3, 4, FA.StrafeTime, function(v) FA.StrafeTime = v end, 0.1)
-    tab:AddSlider("Kamera-Neigung (°)", 0, 60, FA.Pitch, function(v) FA.Pitch = v end, 1)
-    tab:AddLabel("Ablauf: hoch (Noclip) → kurz vorwärts → in der Luft stehen und seitlich pendeln. Rage + Auto-Fire + Blickwinkel-Dodge laufen automatisch.")
+    if type(faSettings.StopKey) == "string" then
+        pcall(function() stopBox:Set(faSettings.StopKey, true) end)
+    end
+    numSlider("Flughöhe (Studs)", 20, 500, "Height", 10, nil, FA)
+    numSlider("Steiggeschwindigkeit", 20, 150, "ClimbSpeed", 5, nil, FA)
+    numSlider("Vorwärts-Zeit (s)", 0, 5, "ForwardTime", 0.1, nil, FA)
+    numSlider("Vorwärts-Speed", 10, 150, "Speed", 5, nil, FA)
+    numSlider("Seiten-Speed", 10, 120, "StrafeSpeed", 5, nil, FA)
+    numSlider("Seitenwechsel (s)", 0.3, 4, "StrafeTime", 0.1, nil, FA)
+    numSlider("Kamera-Neigung (°)", 0, 60, "Pitch", 1, nil, FA)
+    tab:AddParagraph("Ablauf",
+        "Hoch (Noclip) → kurz vorwärts → in der Luft stehen und seitlich pendeln. "
+        .. "Rage + Auto-Fire + Blickwinkel-Dodge laufen automatisch.")
+
+    -- Gespeicherte Werte, die UI-unabhängige Elemente betreffen, anwenden
+    UpdateCircle()
+    UpdateBtn()
 
     if FA.Autostart then
         task.spawn(function()
