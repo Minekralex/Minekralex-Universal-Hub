@@ -2,11 +2,14 @@
 
 Modulares Hub-UI für Roblox-Executor (getestet auf Delta-Basis, mobil und PC). Das Hub ist **ein einziges Script** mit den Tabs **Main** und **Universal**. Weitere Tabs kommen über Module, die per GitHub-Raw-Link nachgeladen werden.
 
+Aktuelle Version: **1.7** (siehe [UPDATE-PROTOKOLL.md](UPDATE-PROTOKOLL.md))
+
 ## Inhalt
 
 | Datei | Beschreibung |
 |---|---|
-| `MinekralexHubUi.lua` | Das Hub (UI, Modul-Loader, Universal-Tab) |
+| `MinekralexHubUi.lua` | Das Hub (UI, Modul-Loader, Farbschemata, Updater, Universal-Tab) |
+| `UPDATE-PROTOKOLL.md` | Änderungen pro Version |
 | `Modules/Grab.lua` | Modul: Teile greifen, werfen und um den Charakter kreisen lassen (Orbit), inkl. „Alle losen Teile auswählen" |
 | `Modules/Players.lua` | Modul: ESP, Spectate, Teleport zu Spielern |
 | `Modules/EventTrigger.lua` | Modul: Touch-Parts (`TouchInterest`) und RemoteEvents auslösen |
@@ -23,7 +26,8 @@ Modulares Hub-UI für Roblox-Executor (getestet auf Delta-Basis, mobil und PC). 
 loadstring(game:HttpGet("https://raw.githubusercontent.com/DEIN_USER/DEIN_REPO/refs/heads/main/MinekralexHubUi.lua"))()
 ```
 
-3. Öffne im Hub den Tab **Main**, füge einen Raw-Link ein und tippe auf **Modul laden**:
+3. Beim ersten Start wählst du ein **Farbschema** (siehe [Farbschemata](#farbschemata)).
+4. Öffne im Hub den Tab **Main**, füge einen Raw-Link ein und tippe auf **Modul laden**:
 
 ```
 https://raw.githubusercontent.com/DEIN_USER/DEIN_REPO/refs/heads/main/Modules/Grab.lua
@@ -34,29 +38,69 @@ https://raw.githubusercontent.com/DEIN_USER/DEIN_REPO/refs/heads/main/Modules/Ca
 https://raw.githubusercontent.com/DEIN_USER/DEIN_REPO/refs/heads/main/Modules/GameExploits.lua
 ```
 
-Normale GitHub-Links (`github.com/.../blob/...`) werden automatisch in Raw-Links umgewandelt. Geladene Module werden gespeichert (Ordner `MinekralexHub/modules.json`, falls der Executor `writefile` unterstützt) und beim nächsten Start automatisch wieder geladen.
+Normale GitHub-Links (`github.com/.../blob/...`) werden automatisch in Raw-Links umgewandelt. Geladene Module werden gespeichert und beim nächsten Start automatisch wieder geladen (nur wenn der Executor `writefile` unterstützt).
 
 > Hinweis: `GameExploits.lua` lädt seine Scripts von einer festen URL im Repository (`SpecificGameExploits/`). Wenn du das Repository forkst, passe die Konstante `BASE` am Anfang der Datei an.
 
 ## Das Hub
 
-**Bedienung**
-- Fenster verschieben: Titelleiste ziehen
-- Ein-/Ausblenden: `RightShift` (PC) oder der runde **M**-Button (nach dem Minimieren, mobil)
-- Schließen (X) entlädt das Hub samt aller Module
+### Bedienung
 
-**Tab Main**
-- URL-Feld und Button zum Laden von Modulen
-- Liste der geladenen Module mit **Reload** und **Unload**
-- Button zum kompletten Entladen des Hubs
+- **Fenster verschieben** (PC und Mobile): an der Titelleiste ziehen. Die Position wird gespeichert, und das Fenster bleibt immer im Bildschirm erreichbar. Auf kleinen Bildschirmen passt sich die Größe automatisch an.
+- **Ein-/Ausblenden:** `RightShift` (PC) oder Minimieren (–) und danach der runde **M**-Button.
+- **M-Button** (PC und Mobile): ziehen = verschieben, tippen = Hub öffnen. Die Position wird gespeichert.
+- **Fenster zurücksetzen:** Button im Tab Main setzt Fenster und M-Button auf die Standardposition.
+- **Schließen (X)** entlädt das Hub samt aller Module.
 
-**Tab Universal**
-- **Bewegung:** WalkSpeed- und JumpPower-Slider (bleiben nach dem Respawn erhalten), Infinite Jump, Noclip
-- **Fly:** Toggle plus Speed-Slider (10–300). PC: WASD, `Space`/`E` hoch, `Ctrl`/`Q` runter. Mobile: Thumbstick plus ▲/▼-Buttons am Bildschirmrand. Es wird in Blickrichtung der Kamera geflogen, und Fly bleibt nach dem Respawn aktiv.
+### Tab Main
+
+- **Modul laden:** URL-Feld und Button zum Laden von Modulen
+- **Geladene Module:** Liste mit **Reload** und **Unload**
+- **Farbschema:** Vorlagen oder „Benutzerdefiniert" mit drei Farbwählern
+- **Fenster:** Position zurücksetzen
+- **Hub:** Updater (**Nach Updates suchen**, **Update installieren**) und **Hub komplett entladen**
+
+### Tab Universal
+
+- **Bewegung:** WalkSpeed- und JumpPower-Slider (werden gegen Resets der Spiele gehalten und bleiben nach dem Respawn erhalten), Infinite Jump, Noclip
+- **Click TP:** Toggle. PC: `Strg` + Linksklick, Mobile: auf die Spielwelt tippen
+- **Fly:** Toggle plus Speed-Slider (10–300). PC: WASD, `Space`/`E` hoch, `Shift`/`Q` runter. Mobile: Thumbstick plus ▲/▼-Buttons am Bildschirmrand. Es wird in Blickrichtung der Kamera geflogen, und Fly bleibt nach dem Respawn aktiv.
 - **Custom Gravity:** Toggle plus Slider
-- **Waypoints:** 4 Slots zum Speichern und Teleportieren, pro Spiel (PlaceId) lokal gespeichert, falls der Executor `writefile` unterstützt
+- **Spieler:** Zu einem Spieler teleportieren (Dropdown mit Spielerliste)
+- **Waypoints:** eigene Namen, einzeln löschbar, pro Spiel (PlaceId) gespeichert
 - **Welt:** Fullbright
-- **Sonstiges:** Anti-AFK, Charakter zurücksetzen, Rejoin
+- **Part-Inspector:** Objekt anklicken (PC) bzw. antippen (Mobile) und Name, Klasse und Lua-Pfad anzeigen, mit Buttons zum Kopieren
+- **Sonstiges:** Anti-AFK, Charakter zurücksetzen, Rejoin (gleicher Server, mit Fallback auf neuen Server) und Rejoin (neuer Server)
+
+Die Tab-Liste links hat **Main** und **Universal** oben angeheftet. Darunter scrollen die Modul-Tabs, ab 6 Modul-Tabs mit Suchfeld.
+
+## Farbschemata
+
+Jedes Schema besteht aus **3 Farben**: Akzent, Hintergrund und Oberfläche. Alle weiteren Farben (Topbar, Sidebar, Text usw.) werden daraus abgeleitet.
+
+- **Vorlagen:** Grün (Standard), Ozean, Sunset, Galaxy, Lava, Aurora
+- **Benutzerdefiniert:** drei Farbwähler (HSV-Feld, Farbbalken und Hex-Eingabe `#RRGGBB` oder `R,G,B`). Die Änderung wird live angewendet und funktioniert auf PC und Mobile.
+- Die Auswahl erfolgt beim ersten Start und kann jederzeit im Tab Main geändert werden.
+- Module können das Schema auslesen und auf Änderungen reagieren (siehe [Modul-API](#hub-schnittstelle-api)).
+
+## Gespeicherte Daten
+
+Alles liegt im Executor-Workspace, sofern der Executor `writefile` unterstützt:
+
+| Datei | Inhalt |
+|---|---|
+| `minekralexhub.json` | Farbschema, Modul-Links (Autoload), Fenster- und M-Button-Position, Waypoints |
+| `modules/[Modulname].json` | Daten des jeweiligen Moduls (`api.SaveData` / `api.LoadData`) |
+
+Daten aus älteren Versionen (Ordner `MinekralexHub/`) werden beim ersten Start übernommen.
+
+## Updater
+
+- Das Hub liest die Version direkt aus dem Script, das unter `ScriptUrl` liegt (am Anfang von `MinekralexHubUi.lua`, Tabelle `UPDATE`). Eine `version.txt` ist nicht nötig, `VersionUrl` ist optional.
+- Mit `AutoCheck = true` wird beim Start automatisch geprüft.
+- **Update installieren** lädt das neue Hub und startet es neu.
+- Die Versionsnummer steht an genau einer Stelle: `HUB_VERSION` am Anfang des Scripts.
+- Wenn du das Repository forkst, passe `ScriptUrl` an.
 
 ## Module
 
@@ -116,71 +160,94 @@ Kampf-Werkzeuge für Spiele mit Schusswaffen und Nahkampf. Alle Funktionen sind 
 
 - Zeigt PlaceId und GameId des aktuellen Spiels und ob dafür ein Script hinterlegt ist
 - **Script für dieses Spiel laden** oder **Automatisch laden**
-- Liste der unterstützten Spiele (aktuell: War Tycoon)
+- Liste der unterstützten Spiele (aktuell: War Tycoon, $1000 Glass Bridge, Counterfeit Tycoon)
 - Ein geladenes Script lässt sich nicht entladen. Zum Beenden hilft nur ein Rejoin.
 - Neue Spiele trägst du in `PLACE_SCRIPTS` (Schlüssel: `game.PlaceId`) oder `UNIVERSE_SCRIPTS` (Schlüssel: `game.GameId`) ein.
 
 ## Eigene Module schreiben
 
-Ein Modul ist ein normales ModuleScript-Format: Es gibt eine Tabelle zurück und besitzt eine `Init`-Funktion. Das Hub übergibt dabei die standardisierte Schnittstelle.
+Ein Modul gibt eine Tabelle zurück. **Pflicht** sind ein Name (`Module.Name`) und eine `Init`-Funktion. Das Hub übergibt dabei die Modul-Schnittstelle `api`.
 
 ```lua
-local Example = {}
-Example.Name = "Example"               -- optional, sonst der Dateiname
+local Example = {Name = "Example"}         -- Pflicht
 
-function Example.Init(Hub)             -- auch Load oder Build werden erkannt
-    local tab = Hub:CreateTab("Example")
+function Example.Init(api)                 -- Pflicht (auch Load oder Build werden erkannt)
+    local data = api.LoadData()            -- gespeicherte Daten (leere Tabelle, falls noch nichts da ist)
+    local tab = api:CreateTab("Example")
 
     tab:AddSection("Einstellungen")
-    tab:AddToggle("Aktiv", false, function(state) print("Aktiv:", state) end)
+    tab:AddToggle("Aktiv", data.Aktiv or false, function(state)
+        data.Aktiv = state
+        api.SaveData(data)
+    end)
     tab:AddSlider("Reichweite", 5, 50, 15, function(v) print(v) end)
     tab:AddDropdown("Ziel", {"Nächster", "Niedrigste HP"}, "Nächster", function(o) print(o) end)
 
     -- Wird beim Unload automatisch getrennt:
-    Hub:Connect(game:GetService("RunService").Heartbeat, function() end)
+    api:Connect(game:GetService("RunService").Heartbeat, function() end)
+
+    -- Auf Farbschema-Änderungen reagieren:
+    api:OnSchemeChanged(function(c1, c2, c3, schemeName) end)
 
     -- Eigenes Aufräumen:
-    Hub:OnUnload(function() end)
+    api:OnUnload(function() end)
 end
 
-function Example.Unload() end          -- optional
+function Example.Unload() end              -- optional
 
 return Example
 ```
 
-Beide Schreibweisen funktionieren: `Example.Init(Hub)` und `Example:Init(Hub)`.
+Beide Schreibweisen funktionieren: `Example.Init(api)` und `Example:Init(api)`.
 
-### Hub-Schnittstelle
+### Hub-Schnittstelle (api)
 
-| Funktion | Beschreibung |
+`api` erbt alles vom Hub und liefert immer den aktuellen Wert.
+
+| Funktion / Feld | Beschreibung |
 |---|---|
-| `Hub:CreateTab(name)` | Erstellt einen Tab (existiert er schon, wird er erweitert) |
-| `Hub:Notify(text, dauer)` | Zeigt eine kurze Meldung |
-| `Hub:Connect(signal, fn)` | Verbindung, die beim Unload automatisch getrennt wird |
-| `Hub:OnUnload(fn)` | Cleanup-Callback beim Unload |
-| `Hub:LoadModule(url)` | Lädt ein Modul von einer URL |
-| `Hub:RegisterModule(tabelle, name)` | Registriert ein Modul direkt aus einer Tabelle |
-| `Hub.Gui` | Das ScreenGui des Hubs (z. B. für eigene HUD-Elemente) |
+| `api:CreateTab(name)` | Erstellt einen Tab (existiert er schon, wird er erweitert) |
+| `api:Notify(text, dauer)` | Zeigt eine kurze Meldung |
+| `api:Connect(signal, fn)` | Verbindung, die beim Unload automatisch getrennt wird |
+| `api:OnUnload(fn)` | Cleanup-Callback beim Unload |
+| `api:OnSchemeChanged(fn)` | `fn(farbe1, farbe2, farbe3, schemaName)` bei jedem Schemawechsel |
+| `api.SaveData(tabelle)` | Speichert die Tabelle in `modules/[Modulname].json` |
+| `api.LoadData(default)` | Liest die Daten (immer eine Tabelle, leer bzw. Kopie von `default`) |
+| `api:AccentProp(obj, "Eigenschaft")` | Färbt die Eigenschaft in der Akzentfarbe und hält sie live aktuell |
+| `api:BindAccent(obj, fn)` | Ruft `fn(farbe)` bei jeder Änderung der Akzentfarbe auf |
+| `api:LoadModule(url)` | Lädt ein Modul von einer URL |
+| `api:RegisterModule(tabelle, name)` | Registriert ein Modul direkt aus einer Tabelle |
+| `api.Version` | Hub-Version (z. B. `"1.7"`) |
+| `api.SchemeColor1`, `api.SchemeColor2`, `api.SchemeColor3` | Die drei Farben des aktuellen Schemas |
+| `api.SchemeName` | Name des aktuellen Schemas |
+| `api.Theme` | Abgeleitete Farben (`Accent`, `Background`, `Element`, `Text` usw.) |
+| `api.Gui` | Das ScreenGui des Hubs (z. B. für eigene HUD-Elemente) |
 
 ### Tab-Elemente
 
 | Funktion | Rückgabe |
 |---|---|
-| `tab:AddSection(text)` | – |
-| `tab:AddLabel(text)` | `{Set(text)}` |
+| `tab:AddSection(text, startCollapsed)` | – (Sections sind einklappbar) |
+| `tab:AddSeparator(text)` | – |
+| `tab:AddLabel(text)` | `{Set(text)}` (wächst automatisch) |
+| `tab:AddParagraph(titel, text)` | `{Set(text)}` (wächst automatisch) |
 | `tab:AddButton(text, callback)` | – |
 | `tab:AddToggle(text, default, callback)` | `{Set(bool), Get()}` |
 | `tab:AddSlider(text, min, max, default, callback, step)` | `{Set(v), Get()}` |
 | `tab:AddTextbox(text, placeholder, callback(text, enter))` | `{Set(t), Get()}` |
-| `tab:AddDropdown(text, optionen, default, callback)` | `{Set(v), Get()}` |
+| `tab:AddDropdown(text, optionen, default, callback)` | `{Set(v), Get(), Refresh(optionen)}` |
+| `tab:AddMultiDropdown(text, optionen, defaults, callback)` | wie Dropdown, der Callback erhält eine Liste der gewählten Werte |
+| `tab:AddPlayerDropdown(text, callback, multi)` | Dropdown mit automatisch aktualisierter Spielerliste (ohne dich selbst) |
+| `tab:AddColorPicker(text, default, callback(farbe))` | `{Set(farbe), Get()}` |
 
 Tipp: `Set(wert, true)` setzt den Wert, ohne den Callback auszulösen.
 
 ## Voraussetzungen
 
 - Executor mit `loadstring` und `game:HttpGet` (z. B. Delta)
-- Optional: `writefile`, `readfile`, `isfile`, `makefolder` für das automatische Laden gespeicherter Module und das Speichern der Waypoints
+- Optional: `writefile`, `readfile`, `isfile`, `makefolder` für das Speichern von Einstellungen, Farbschema, Modulen, Modul-Daten und Waypoints
 - Optional: `gethui` für ein besser geschütztes ScreenGui
+- Optional: `setclipboard` für die Kopier-Buttons des Part-Inspectors
 - Für EventTrigger: `firetouchinterest`
 
 ## Hinweise
