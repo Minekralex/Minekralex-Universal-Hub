@@ -43,10 +43,7 @@ local HUB_VERSION = "1.6" -- einzige Stelle für die Versionsnummer (der Updater
 local UPDATE = {
     -- Optional. Nicht nötig: ohne VersionUrl wird die Version direkt aus ScriptUrl gelesen.
     VersionUrl = "",
-    -- Raw-Link zu diesem Script (für "Update installieren").
-    -- Wenn VersionUrl leer ist, wird die Version aus diesem Script gelesen (Version = "x.y").
-    -- Beispiel: "https://raw.githubusercontent.com/USER/REPO/main/MinekralexHubUi.lua"
-    ScriptUrl  = "",
+    ScriptUrl  = "https://raw.githubusercontent.com/Minekralex/Minekralex-Universal-Hub/refs/heads/main/MinekralexHubUi.lua",
     AutoCheck  = true, -- beim Start automatisch prüfen (nur wenn eine URL gesetzt ist)
 }
 
@@ -87,9 +84,6 @@ local Theme = {
     FontBold   = Enum.Font.GothamBold,
 }
 
--- Ein Farbschema besteht aus 3 Farben:
---   Farbe 1 = Akzent  |  Farbe 2 = Hintergrund  |  Farbe 3 = Oberfläche (Elemente)
--- Alle weiteren Farben (Topbar, Sidebar, Text, ...) werden daraus abgeleitet.
 local Scheme = {
     CustomName = "Benutzerdefiniert",
     Keys = {"Background", "Topbar", "Sidebar", "Element", "ElementHi", "Text", "SubText"},
@@ -97,6 +91,9 @@ local Scheme = {
         {Name = "Grün",   Colors = {Color3.fromRGB(84, 200, 110), Color3.fromRGB(20, 21, 28), Color3.fromRGB(34, 36, 48)}},
         {Name = "Ozean",  Colors = {Color3.fromRGB(64, 156, 255), Color3.fromRGB(14, 22, 36), Color3.fromRGB(26, 40, 62)}},
         {Name = "Sunset", Colors = {Color3.fromRGB(255, 140, 66), Color3.fromRGB(28, 18, 20), Color3.fromRGB(54, 34, 36)}},
+        {Name = "Galaxy", Colors = {Color3.fromRGB(168, 112, 255), Color3.fromRGB(22, 18, 32), Color3.fromRGB(40, 33, 60)}},
+        {Name = "Lava",   Colors = {Color3.fromRGB(255, 82, 64),   Color3.fromRGB(26, 15, 15), Color3.fromRGB(52, 30, 28)}},
+        {Name = "Aurora", Colors = {Color3.fromRGB(0, 220, 190),   Color3.fromRGB(12, 24, 28), Color3.fromRGB(24, 46, 52)}},
     },
 }
 
