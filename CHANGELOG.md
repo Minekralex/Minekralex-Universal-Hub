@@ -2,6 +2,21 @@
 
 Alle wichtigen Änderungen am Hub. Neueste Version oben.
 
+## v1.7
+
+### Neu
+- Hub-Fenster verschiebbar (PC und Mobile): an der Titelleiste ziehen, die Position wird gespeichert
+- Eingeklappter Open-Button „M“ ist jetzt auf PC und Mobile verschiebbar, bleibt im Bildschirm und merkt sich seine Position (Ziehen = verschieben, Tippen = öffnen)
+- Button „Fenster zurücksetzen (Position)“ im Main-Tab setzt Fenster und „M“-Button zurück
+
+### Geändert
+- Das Fenster passt sich kleinen Bildschirmen an und bleibt immer erreichbar (die Titelleiste kann nicht mehr aus dem Bild gezogen werden)
+- Robusteres Touch-Ziehen: Die Bewegung wird als Differenz berechnet und funktioniert auch, wenn der Executor Touch-`InputObject`s neu erzeugt
+- Beim Ziehen eines Farbwählers wird die UI gedrosselt umgefärbt (etwa 16-mal pro Sekunde), was auf Mobile das Ruckeln beseitigt
+
+### Behoben
+- Benutzerdefinierte Farben funktionierten auf Mobile nicht zuverlässig. Die Touch-Koordinaten (mit oder ohne GUI-Inset) werden jetzt beim ersten Antippen automatisch kalibriert
+
 ## v1.6
 
 ### Neu
@@ -25,6 +40,21 @@ Alle wichtigen Änderungen am Hub. Neueste Version oben.
 
 ### Geändert
 - Module brauchen jetzt einen Namen (`Module.Name`) und eine Init-Funktion (`Module.Init`)
+
+#### Modul-Vorlage
+
+```lua
+local Module = {Name = "MeinModul"}
+
+function Module.Init(api)
+    local data = api.LoadData()      -- Tabelle (leer, falls noch nichts gespeichert)
+    local tab = api:CreateTab("Mein Tab")
+    -- ...
+    api.SaveData(data)
+end
+
+return Module
+```
 
 ## v1.4
 
