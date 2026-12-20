@@ -1,19 +1,23 @@
-local EventTrigger = {}
-EventTrigger.Name = "EventTrigger"
+--[[
+    EventTrigger (für MinekralexHubUi v1.5+)
+]]
 
-function EventTrigger.Init(Hub)
+local EventTrigger = {Name = "EventTrigger"}
+
+function EventTrigger.Init(api)
     local Players    = game:GetService("Players")
     local RunService = game:GetService("RunService")
     local UIS        = game:GetService("UserInputService")
     local Player     = Players.LocalPlayer
     local Mouse      = Player:GetMouse()
 
-    local MODE_TAP   = "Tippen (Touch)"
-    local MODE_CLICK = "Doppelklick (PC)"
-    local TGT_PART   = "Einzelner Part"
-    local TGT_MODEL  = "Ganzes Model"
+    local MODE_TAP    = "Tippen (Touch)"
+    local MODE_CLICK  = "Doppelklick (PC)"
+    local TGT_PART    = "Einzelner Part"
+    local TGT_MODEL   = "Ganzes Model"
     local FLT_EXCLUDE = "Nicht diese Namen feuern"
     local FLT_ONLY    = "Nur genau diese Namen feuern"
+    local DEFAULT_LIST = "kill,slap,rainbow"
 
     local S = {
         Enabled     = false,
@@ -22,7 +26,7 @@ function EventTrigger.Init(Hub)
         Loop        = false,
         Interval    = 1,
         ShowHud     = true,
-        Exclude     = {"kill", "slap", "rainbow"},
+        Exclude     = {},
         FilterMode  = FLT_EXCLUDE,
         DoubleClick = 0.5,
 
@@ -41,33 +45,73 @@ function EventTrigger.Init(Hub)
 
     local Remotes, RemoteIndex = {}, 0
 
+    ------------------------------------------------------------
+    -- Gespeicherte Daten (modules/EventTrigger.json)
+    ------------------------------------------------------------
+    local data = api.LoadData()
+    local saveToken = 0
+    local function save() -- gedrosselt, damit Slider-Ziehen nicht ständig schreibt
+        saveToken += 1
+        local t = saveToken
+        task.delay(0.5, function()
+            if t == saveToken then api.SaveData(data) end
+        end)
+    end
+
+    local function ParseList(text)
+        local list = {}
+        for w in tostring(text):gmatch("[^,]+") do
+            w = w:match("^%s*(.-)%s*$"):lower()
+            if w ~= "" then table.insert(list, w) end
+        end
+        return list
+    end
+
+    -- gespeicherte Werte übernehmen (mit Typprüfung)
+    do
+        if data.Mode == MODE_TAP or data.Mode == MODE_CLICK then S.Mode = data.Mode end
+        if data.Target == TGT_PART or data.Target == TGT_MODEL then S.Target = data.Target end
+        if data.FilterMode == FLT_EXCLUDE or data.FilterMode == FLT_ONLY then S.FilterMode = data.FilterMode end
+        if type(data.ShowHud) == "boolean" then S.ShowHud = data.ShowHud end
+        if tonumber(data.Interval) then S.Interval = math.clamp(tonumber(data.Interval), 0.1, 5) end
+        if tonumber(data.RInterval) then S.RInterval = math.clamp(tonumber(data.RInterval), 0.1, 5) end
+        if type(data.RFilter) == "string" then S.RFilter = data.RFilter end
+        if type(data.RArgsText) == "string" then S.RArgsText = data.RArgsText end
+        if type(data.ExcludeText) ~= "string" then data.ExcludeText = DEFAULT_LIST end
+        S.Exclude = ParseList(data.ExcludeText)
+    end
+
+    ------------------------------------------------------------
+    -- Auswahl-Rahmen (folgt der Akzentfarbe)
+    ------------------------------------------------------------
     local Outline = Instance.new("SelectionBox")
-    Outline.Color3 = Color3.fromRGB(0, 255, 0)
+    Outline.Color3 = api.SchemeColor1
     Outline.LineThickness = 0.05
     Outline.Parent = workspace.Terrain
+    api:OnSchemeChanged(function(c1) Outline.Color3 = c1 end)
 
     ------------------------------------------------------------
     -- Touch: Hilfsfunktionen
     ------------------------------------------------------------
     local function IsExcluded(part)
-    local n = part.Name:lower()
+        local n = part.Name:lower()
 
-    -- Nur-Modus: feuert ausschließlich Parts, deren Name exakt in der Liste steht
-    if S.FilterMode == FLT_ONLY then
-        for _, w in ipairs(S.Exclude) do
-            if w == n then return false end
+        -- Nur-Modus: feuert ausschließlich Parts, deren Name exakt in der Liste steht
+        if S.FilterMode == FLT_ONLY then
+            for _, w in ipairs(S.Exclude) do
+                if w == n then return false end
+            end
+            return true
         end
-        return true
+
+        -- Ausschluss-Modus: Name (oder Model-Name) enthält ein Wort
+        local pn = part.Parent and part.Parent.Name:lower() or ""
+        for _, w in ipairs(S.Exclude) do
+            if w ~= "" and (n:find(w, 1, true) or pn:find(w, 1, true)) then return true end
+        end
+        return false
     end
 
-    -- Ausschluss-Modus (wie bisher): Name enthält ein Wort
-    local pn = part.Parent and part.Parent.Name:lower() or ""
-    for _, w in ipairs(S.Exclude) do
-        if w ~= "" and (n:find(w, 1, true) or pn:find(w, 1, true)) then return true end
-    end
-    return false
-    end
-    
     local function HasTouch(part)
         return part and part.Parent and part:FindFirstChild("TouchInterest") ~= nil
     end
@@ -113,7 +157,7 @@ function EventTrigger.Init(Hub)
         TouchCount = #CollectTargets()
         UpdateLabel()
         if inst:IsA("BasePart") and not HasTouch(inst) then
-            Hub:Notify(inst.Name .. ": kein TouchInterest – feuern bringt hier nichts", 3)
+            api:Notify(inst.Name .. ": kein TouchInterest – feuern bringt hier nichts", 3)
         end
     end
 
@@ -160,14 +204,14 @@ function EventTrigger.Init(Hub)
     end
 
     local function DoFireTouch()
-        if not Selected then Hub:Notify("Erst ein Ziel auswählen", 2) return end
+        if not Selected then api:Notify("Erst ein Ziel auswählen", 2) return end
         local n = FireTouch()
         if n == -1 then
-            Hub:Notify("firetouchinterest wird vom Executor nicht unterstützt", 4)
+            api:Notify("firetouchinterest wird vom Executor nicht unterstützt", 4)
         elseif n == 0 then
-            Hub:Notify("Nichts gefeuert (kein TouchInterest?)", 2)
+            api:Notify("Nichts gefeuert (kein TouchInterest?)", 2)
         else
-            Hub:Notify("Feuer: " .. n .. " Part(s)", 1.5)
+            api:Notify("Feuer: " .. n .. " Part(s)", 1.5)
         end
     end
 
@@ -210,11 +254,11 @@ function EventTrigger.Init(Hub)
         table.sort(Remotes, function(a, b) return a:GetFullName() < b:GetFullName() end)
         if #Remotes > 0 then RemoteIndex = 1 end
         UpdateRemoteLabel()
-        Hub:Notify(#Remotes .. " Remote(s) gefunden", 2)
+        api:Notify(#Remotes .. " Remote(s) gefunden", 2)
     end
 
     local function StepRemote(dir)
-        if #Remotes == 0 then Hub:Notify("Erst Remotes suchen", 2) return end
+        if #Remotes == 0 then api:Notify("Erst Remotes suchen", 2) return end
         RemoteIndex = ((RemoteIndex - 1 + dir) % #Remotes) + 1
         UpdateRemoteLabel()
     end
@@ -265,19 +309,19 @@ function EventTrigger.Init(Hub)
     end
 
     local function DoFireRemote()
-        if #Remotes == 0 then Hub:Notify("Erst Remotes suchen", 2) return end
+        if #Remotes == 0 then api:Notify("Erst Remotes suchen", 2) return end
         local r = CurrentRemote()
-        if not r then Hub:Notify("Remote existiert nicht mehr", 2) return end
+        if not r then api:Notify("Remote existiert nicht mehr", 2) return end
         local res = FireRemote()
         if res == 1 then
-            Hub:Notify("Remote gefeuert: " .. r.Name, 1.5)
+            api:Notify("Remote gefeuert: " .. r.Name, 1.5)
         else
-            Hub:Notify("Remote-Aufruf fehlgeschlagen", 2)
+            api:Notify("Remote-Aufruf fehlgeschlagen", 2)
         end
     end
 
     ------------------------------------------------------------
-    -- Touch-HUD
+    -- Touch-HUD (Farben folgen dem Schema)
     ------------------------------------------------------------
     local Hud = Instance.new("Frame")
     Hud.Name = "EventTriggerHud"
@@ -286,47 +330,68 @@ function EventTrigger.Init(Hub)
     Hud.Size = UDim2.fromOffset(72, 3 * 44 + 2 * 6)
     Hud.BackgroundTransparency = 1
     Hud.Visible = false
-    Hud.Parent = Hub.Gui
+    Hud.Parent = api.Gui
 
     local layout = Instance.new("UIListLayout", Hud)
     layout.Padding = UDim.new(0, 6)
     layout.SortOrder = Enum.SortOrder.LayoutOrder
 
-    local function HudButton(text, order, color, callback)
+    local hudButtons = {}
+    local loopBtn
+
+    -- Stil: "accent" (Akzentfarbe), "idle" (Element, bei Aktivität Akzent), "danger" (rot)
+    local function PaintHud()
+        local T = api.Theme
+        for _, e in ipairs(hudButtons) do
+            local active = e.Style == "accent" or (e.Style == "idle" and e.Active)
+            if e.Style == "danger" then
+                e.Btn.BackgroundColor3 = T.Danger
+                e.Btn.TextColor3 = Color3.new(1, 1, 1)
+            elseif active then
+                e.Btn.BackgroundColor3 = T.Accent
+                e.Btn.TextColor3 = T.Background
+            else
+                e.Btn.BackgroundColor3 = T.Element
+                e.Btn.TextColor3 = T.Text
+            end
+        end
+    end
+
+    local function HudButton(text, order, style, callback)
         local b = Instance.new("TextButton")
         b.Text = text
         b.Font = Enum.Font.GothamBold
         b.TextSize = 14
-        b.TextColor3 = Color3.new(1, 1, 1)
-        b.BackgroundColor3 = color
         b.BackgroundTransparency = 0.25
         b.Size = UDim2.new(1, 0, 0, 44)
         b.BorderSizePixel = 0
         b.LayoutOrder = order
         b.AutoButtonColor = true
+        b:SetAttribute("NoRecolor", true) -- Farben setzt PaintHud selbst
         b.Parent = Hud
         Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
-        Hub:Connect(b.Activated, callback)
-        return b
+        api:Connect(b.Activated, callback)
+        local entry = {Btn = b, Style = style, Active = false}
+        table.insert(hudButtons, entry)
+        return entry
     end
 
-    local COL_FIRE = Color3.fromRGB(84, 200, 110)
-    local COL_LOOP = Color3.fromRGB(84, 160, 220)
-    local COL_STOP = Color3.fromRGB(220, 80, 80)
-    local COL_IDLE = Color3.fromRGB(40, 42, 56)
-
-    HudButton("Fire", 1, COL_FIRE, DoFireTouch)
-    local loopBtn = HudButton("Loop", 2, COL_IDLE, function()
-        if not S.Loop and not Selected then Hub:Notify("Erst ein Ziel auswählen", 2) return end
+    HudButton("Fire", 1, "accent", DoFireTouch)
+    local loopEntry = HudButton("Loop", 2, "idle", function()
+        if not S.Loop and not Selected then api:Notify("Erst ein Ziel auswählen", 2) return end
         SetLoop(not S.Loop)
     end)
-    HudButton("Weg", 3, COL_STOP, Deselect)
+    loopBtn = loopEntry.Btn
+    HudButton("Weg", 3, "danger", Deselect)
+    PaintHud()
+    api:OnSchemeChanged(PaintHud)
 
     function SetLoop(v)
         S.Loop = v and true or false
         loopAcc = S.Interval -- sofort beim Start feuern
-        loopBtn.BackgroundColor3 = S.Loop and COL_LOOP or COL_IDLE
+        loopEntry.Active = S.Loop
         loopBtn.Text = S.Loop and "Stopp" or "Loop"
+        PaintHud()
         if loopToggle then loopToggle:Set(S.Loop, true) end
     end
 
@@ -347,7 +412,7 @@ function EventTrigger.Init(Hub)
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
 
     -- Touch: Tipp wählt aus, erneuter Tipp auf dasselbe Ziel hebt auf
-    Hub:Connect(UIS.TouchTapInWorld, function(pos, processedByUI)
+    api:Connect(UIS.TouchTapInWorld, function(pos, processedByUI)
         if processedByUI or not S.Enabled or S.Mode ~= MODE_TAP then return end
         local cam = workspace.CurrentCamera
         rayParams.FilterDescendantsInstances = {Player.Character}
@@ -359,7 +424,7 @@ function EventTrigger.Init(Hub)
     end)
 
     -- PC: Doppelklick (ignoriert Klicks auf UI)
-    Hub:Connect(UIS.InputBegan, function(input, gpe)
+    api:Connect(UIS.InputBegan, function(input, gpe)
         if gpe or not S.Enabled or S.Mode ~= MODE_CLICK then return end
         if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
         local now = os.clock()
@@ -375,7 +440,7 @@ function EventTrigger.Init(Hub)
     ------------------------------------------------------------
     -- Loops
     ------------------------------------------------------------
-    Hub:Connect(RunService.Heartbeat, function(dt)
+    api:Connect(RunService.Heartbeat, function(dt)
         if S.Enabled and S.Loop then
             loopAcc += dt
             if loopAcc >= S.Interval then
@@ -402,8 +467,10 @@ function EventTrigger.Init(Hub)
         end
     end)
 
-    Hub:OnUnload(function()
+    api:OnUnload(function()
         S.Loop, S.RLoop = false, false
+        saveToken += 1 -- ausstehendes Speichern verwerfen und direkt schreiben
+        api.SaveData(data)
         Outline:Destroy()
         Hud:Destroy()
     end)
@@ -411,7 +478,7 @@ function EventTrigger.Init(Hub)
     ------------------------------------------------------------
     -- UI
     ------------------------------------------------------------
-    local tab = Hub:CreateTab("Event Trigger")
+    local tab = api:CreateTab("Event Trigger")
 
     local function Hint()
         local what = S.Target == TGT_PART and "einen Part" or "ein Model"
@@ -426,20 +493,26 @@ function EventTrigger.Init(Hub)
         S.Enabled = v
         if not v then SetLoop(false) end
         UpdateHud()
-        if v then Hub:Notify(Hint(), 3) end
+        if v then api:Notify(Hint(), 3) end
     end)
     tab:AddDropdown("Eingabe", {MODE_TAP, MODE_CLICK}, S.Mode, function(v)
         S.Mode = v
+        data.Mode = v
+        save()
         lastClick = 0
-        if S.Enabled then Hub:Notify(Hint(), 3) end
+        if S.Enabled then api:Notify(Hint(), 3) end
     end)
     tab:AddDropdown("Ziel", {TGT_PART, TGT_MODEL}, S.Target, function(v)
         S.Target = v
+        data.Target = v
+        save()
         Deselect() -- Auswahl passt nicht mehr zum Ziel-Typ
-        if S.Enabled then Hub:Notify(Hint(), 3) end
+        if S.Enabled then api:Notify(Hint(), 3) end
     end)
-    tab:AddToggle("Touch-Buttons anzeigen", true, function(v)
+    tab:AddToggle("Touch-Buttons anzeigen", S.ShowHud, function(v)
         S.ShowHud = v
+        data.ShowHud = v
+        save()
         UpdateHud()
     end)
     selLabel = tab:AddLabel("Ausgewählt: –")
@@ -448,56 +521,73 @@ function EventTrigger.Init(Hub)
     tab:AddButton("Fire!", DoFireTouch)
     loopToggle = tab:AddToggle("Loop Fire", false, function(v)
         if v and not Selected then
-            Hub:Notify("Erst ein Ziel auswählen", 2)
+            api:Notify("Erst ein Ziel auswählen", 2)
             SetLoop(false)
             return
         end
         SetLoop(v)
     end)
-    tab:AddSlider("Intervall (s)", 0.1, 5, S.Interval, function(v) S.Interval = v end, 0.1)
+    tab:AddSlider("Intervall (s)", 0.1, 5, S.Interval, function(v)
+        S.Interval = v
+        data.Interval = v
+        save()
+    end, 0.1)
     tab:AddButton("Auswahl aufheben", Deselect)
 
-    tab:AddSection("Touch-Trigger – Filter (nur Modus \"Ganzes Model\")")
-tab:AddDropdown("Filter-Modus", {FLT_EXCLUDE, FLT_ONLY}, S.FilterMode, function(v)
-    S.FilterMode = v
-    if Selected then TouchCount = #CollectTargets() UpdateLabel() end
-end)
-tab:AddTextbox("Namen-Liste", "kill,slap,rainbow", function(text)
-    local list = {}
-    for w in tostring(text):gmatch("[^,]+") do
-        w = w:match("^%s*(.-)%s*$"):lower()
-        if w ~= "" then table.insert(list, w) end
-    end
-    S.Exclude = list
-    if Selected then TouchCount = #CollectTargets() UpdateLabel() end
-end):Set("kill,slap,rainbow")
-tab:AddLabel("Nicht-Modus: Parts überspringen, deren Name (oder Model-Name) ein Wort enthält. Nur-Modus: nur Parts feuern, deren Name genau einem Eintrag entspricht. Groß-/Kleinschreibung egal.")
+    tab:AddSection("Touch-Trigger – Filter (nur Modus \"Ganzes Model\")", true)
+    tab:AddDropdown("Filter-Modus", {FLT_EXCLUDE, FLT_ONLY}, S.FilterMode, function(v)
+        S.FilterMode = v
+        data.FilterMode = v
+        save()
+        if Selected then TouchCount = #CollectTargets(); UpdateLabel() end
+    end)
+    local listBox = tab:AddTextbox("Namen-Liste", DEFAULT_LIST, function(text)
+        S.Exclude = ParseList(text)
+        data.ExcludeText = tostring(text)
+        save()
+        if Selected then TouchCount = #CollectTargets(); UpdateLabel() end
+    end)
+    pcall(function() listBox:Set(data.ExcludeText, true) end)
+    tab:AddParagraph("Filter",
+        "Nicht-Modus: Parts überspringen, deren Name (oder Model-Name) ein Wort enthält. "
+        .. "Nur-Modus: nur Parts feuern, deren Name genau einem Eintrag entspricht. "
+        .. "Groß-/Kleinschreibung egal.")
 
     -- ===== Remotes =====
     tab:AddSection("Remote Events – Suche")
-    tab:AddTextbox("Namensfilter", "z.B. stage, win, collect", function(text)
+    local rFilterBox = tab:AddTextbox("Namensfilter", "z.B. stage, win, collect", function(text)
         S.RFilter = tostring(text or "")
+        data.RFilter = S.RFilter
+        save()
     end)
+    if S.RFilter ~= "" then pcall(function() rFilterBox:Set(S.RFilter, true) end) end
     tab:AddButton("Remotes suchen", ScanRemotes)
     remoteLabel = tab:AddLabel("Remote: – (erst suchen)")
     tab:AddButton("◀ Vorherige", function() StepRemote(-1) end)
     tab:AddButton("Nächste ▶", function() StepRemote(1) end)
 
     tab:AddSection("Remote Events – Feuern")
-    tab:AddTextbox("Argumente", "z.B. 5, true, \"Text\", @player", function(text)
+    local rArgsBox = tab:AddTextbox("Argumente", "z.B. 5, true, \"Text\", @player", function(text)
         S.RArgsText = tostring(text or "")
+        data.RArgsText = S.RArgsText
+        save()
     end)
-    tab:AddLabel("Kommagetrennt. Zahlen, true/false/nil, \"Text\", @player, @char, @root.")
+    if S.RArgsText ~= "" then pcall(function() rArgsBox:Set(S.RArgsText, true) end) end
+    tab:AddParagraph("Argumente", "Kommagetrennt. Zahlen, true/false/nil, \"Text\", @player, @char, @root.")
     tab:AddButton("Remote feuern!", DoFireRemote)
     rLoopToggle = tab:AddToggle("Remote Loop", false, function(v)
         if v and not CurrentRemote() then
-            Hub:Notify("Erst eine Remote auswählen", 2)
+            api:Notify("Erst eine Remote auswählen", 2)
             SetRLoop(false)
             return
         end
         SetRLoop(v)
     end)
-    tab:AddSlider("Remote-Intervall (s)", 0.1, 5, S.RInterval, function(v) S.RInterval = v end, 0.1)
+    tab:AddSlider("Remote-Intervall (s)", 0.1, 5, S.RInterval, function(v)
+        S.RInterval = v
+        data.RInterval = v
+        save()
+    end, 0.1)
 end
 
 return EventTrigger
