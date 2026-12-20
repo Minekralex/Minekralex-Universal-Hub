@@ -267,16 +267,6 @@ function CameraTools.Init(Hub)
     tab:AddSlider("Freecam-Speed", 5, 300, 50, function(v) fc.Speed = v end, 5)
     tab:AddLabel("PC: WASD, Space/E hoch, Ctrl/Q runter, Rechtsklick halten = umsehen. Mobile: Stick, ▲▼, Wischen. Der Charakter bleibt stehen.")
 
-    tab:AddSection("Click-Teleport")
-    tab:AddToggle("Aktiv", false, function(v)
-        ctpOn = v
-        if v then
-            Hub:Notify(ctpMode == MODE_TAP and "Tippe in die Welt zum Teleportieren"
-                or "Ctrl + Klick zum Teleportieren", 3)
-        end
-    end)
-    tab:AddDropdown("Eingabe", {MODE_TAP, MODE_CLICK}, ctpMode, function(v) ctpMode = v end)
-
     tab:AddSection("Performance")
     tab:AddToggle("FPS-Boost (Schatten & Effekte aus)", false, SetBoost)
 end
