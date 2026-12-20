@@ -1,7 +1,10 @@
-local Players = {}
-Players.Name = "Players"
+--[[
+    Players (für MinekralexHubUi v1.5+)
+]]
 
-function Players.Init(Hub)
+local PlayersModule = {Name = "Players"}
+
+function PlayersModule.Init(api)
     local Players    = game:GetService("Players")
     local RunService = game:GetService("RunService")
     local LP         = Players.LocalPlayer
@@ -24,7 +27,23 @@ function Players.Init(Hub)
     Folder.Name = "MHPlayers"
     Folder.Parent = workspace.Terrain
 
-    local targetLabel
+    local targetLabel, targetDd, specToggle
+
+    ------------------------------------------------------------
+    -- Gespeicherte Einstellungen (modules/Players.json)
+    ------------------------------------------------------------
+    local data = api.LoadData()
+    local settings = type(data.Settings) == "table" and data.Settings or {}
+    data.Settings = settings
+
+    local saveToken = 0
+    local function save() -- gedrosselt, damit Slider-Ziehen nicht ständig schreibt
+        saveToken += 1
+        local t = saveToken
+        task.delay(0.5, function()
+            if t == saveToken then api.SaveData(data) end
+        end)
+    end
 
     ------------------------------------------------------------
     -- Helfer
@@ -119,7 +138,7 @@ function Players.Init(Hub)
     end
 
     local acc = 0
-    Hub:Connect(RunService.Heartbeat, function(dt)
+    api:Connect(RunService.Heartbeat, function(dt)
         acc += dt
         if acc < 0.15 then return end
         acc = 0
@@ -160,6 +179,7 @@ function Players.Init(Hub)
     ------------------------------------------------------------
     local function ApplySpectate()
         local cam = workspace.CurrentCamera
+        if not cam then return end
         if Spectating and Target and Target.Character then
             local hum = Target.Character:FindFirstChildOfClass("Humanoid")
             if hum and cam.CameraSubject ~= hum then cam.CameraSubject = hum end
@@ -172,7 +192,7 @@ function Players.Init(Hub)
 
     -- Ziel-Respawn nachführen
     local specAcc = 0
-    Hub:Connect(RunService.Heartbeat, function(dt)
+    api:Connect(RunService.Heartbeat, function(dt)
         if not Spectating then return end
         specAcc += dt
         if specAcc > 0.3 then
@@ -184,6 +204,7 @@ function Players.Init(Hub)
     local function SetTarget(p)
         Target = p
         UpdateTargetLabel()
+        if p and targetDd then pcall(function() targetDd:Set(p.Name, true) end) end
         if Spectating then ApplySpectate() end
     end
 
@@ -191,7 +212,7 @@ function Players.Init(Hub)
         local list = SortedTargets()
         if #list == 0 then
             SetTarget(nil)
-            Hub:Notify("Keine anderen Spieler im Server", 2)
+            api:Notify("Keine anderen Spieler im Server", 2)
             return
         end
         local idx = 0
@@ -213,7 +234,7 @@ function Players.Init(Hub)
                 if not bestD or d < bestD then best, bestD = p, d end
             end
         end
-        if best then SetTarget(best) else Hub:Notify("Kein Spieler gefunden", 2) end
+        if best then SetTarget(best) else api:Notify("Kein Spieler gefunden", 2) end
     end
 
     ------------------------------------------------------------
@@ -221,8 +242,8 @@ function Players.Init(Hub)
     ------------------------------------------------------------
     local function TeleportToTarget()
         local mine, theirs = MyRoot(), RootOf(Target)
-        if not Target then Hub:Notify("Erst ein Ziel wählen", 2) return end
-        if not (mine and theirs) then Hub:Notify("Charakter nicht verfügbar", 2) return end
+        if not Target then api:Notify("Erst ein Ziel wählen", 2) return end
+        if not (mine and theirs) then api:Notify("Charakter nicht verfügbar", 2) return end
         BackCFrame = mine.CFrame
         mine.CFrame = theirs.CFrame * CFrame.new(0, 0, 3)
     end
@@ -232,7 +253,7 @@ function Players.Init(Hub)
         if mine and BackCFrame then
             mine.CFrame = BackCFrame
         else
-            Hub:Notify("Keine gespeicherte Position", 2)
+            api:Notify("Keine gespeicherte Position", 2)
         end
     end
 
@@ -241,7 +262,7 @@ function Players.Init(Hub)
     ------------------------------------------------------------
     local function HookPlayer(p)
         if p == LP then return end
-        Hub:Connect(p.CharacterAdded, function()
+        api:Connect(p.CharacterAdded, function()
             task.wait(0.3)
             if S.ESP then BuildESP(p) end
         end)
@@ -249,19 +270,22 @@ function Players.Init(Hub)
     end
 
     for _, p in ipairs(Players:GetPlayers()) do HookPlayer(p) end
-    Hub:Connect(Players.PlayerAdded, HookPlayer)
-    Hub:Connect(Players.PlayerRemoving, function(p)
+    api:Connect(Players.PlayerAdded, HookPlayer)
+    api:Connect(Players.PlayerRemoving, function(p)
         ClearESP(p)
         if Target == p then
             SetTarget(nil)
             if Spectating then
                 Spectating = false
                 ApplySpectate()
+                if specToggle then specToggle:Set(false, true) end
             end
         end
     end)
 
-    Hub:OnUnload(function()
+    api:OnUnload(function()
+        saveToken += 1 -- ausstehendes Speichern verwerfen und direkt schreiben
+        api.SaveData(data)
         Spectating = false
         pcall(ApplySpectate)
         Folder:Destroy()
@@ -270,32 +294,48 @@ function Players.Init(Hub)
     ------------------------------------------------------------
     -- UI
     ------------------------------------------------------------
-    local tab = Hub:CreateTab("Players")
+    local tab = api:CreateTab("Players")
+
+    -- Helfer: Wert aus der Speicherdatei übernehmen, Änderungen speichern
+    local function remember(key, v)
+        S[key] = v
+        settings[key] = v
+        save()
+    end
+    local function flag(text, key)
+        if type(settings[key]) == "boolean" then S[key] = settings[key] end
+        return tab:AddToggle(text, S[key], function(v) remember(key, v) end)
+    end
+    local function numSlider(text, min, max, key, step)
+        if type(settings[key]) == "number" then S[key] = math.clamp(settings[key], min, max) end
+        return tab:AddSlider(text, min, max, S[key], function(v) remember(key, v) end, step)
+    end
 
     tab:AddSection("ESP")
     tab:AddToggle("ESP aktiv", false, function(v)
         S.ESP = v
         RebuildAll()
     end)
-    tab:AddToggle("Namen", true, function(v) S.Names = v end)
-    tab:AddToggle("Distanz", true, function(v) S.Distance = v end)
-    tab:AddToggle("Teamfarben", true, function(v)
-        S.TeamColor = v
-    end)
-    tab:AddSlider("Max. Entfernung", 50, 3000, S.MaxDist, function(v) S.MaxDist = v end, 50)
-    tab:AddSlider("Füllung (Transparenz)", 0, 1, S.Fill, function(v) S.Fill = v end, 0.05)
+    flag("Namen", "Names")
+    flag("Distanz", "Distance")
+    flag("Teamfarben", "TeamColor")
+    numSlider("Max. Entfernung", 50, 3000, "MaxDist", 50)
+    numSlider("Füllung (Transparenz)", 0, 1, "Fill", 0.05)
 
     tab:AddSection("Ziel wählen")
     targetLabel = tab:AddLabel("Ziel: –")
+    targetDd = tab:AddPlayerDropdown("Spieler", function(v)
+        local p = typeof(v) == "Instance" and v or Players:FindFirstChild(tostring(v))
+        if p and p:IsA("Player") and p ~= LP then SetTarget(p) end
+    end)
     tab:AddButton("◀ Vorheriger Spieler", function() Cycle(-1) end)
     tab:AddButton("Nächster Spieler ▶", function() Cycle(1) end)
     tab:AddButton("Nächsten in der Nähe wählen", SelectNearest)
 
     tab:AddSection("Aktionen")
-    local specToggle
     specToggle = tab:AddToggle("Spectate", false, function(v)
         if v and not Target then
-            Hub:Notify("Erst ein Ziel wählen", 2)
+            api:Notify("Erst ein Ziel wählen", 2)
             task.defer(function() specToggle:Set(false, true) end)
         end
         Spectating = v and Target ~= nil
@@ -304,11 +344,8 @@ function Players.Init(Hub)
     tab:AddButton("Zum Ziel teleportieren", TeleportToTarget)
     tab:AddButton("Zurück zur alten Position", TeleportBack)
 
-    tab:AddLabel("Tipp: Mit Spectate siehst du die Kamera des Ziels. Ausschalten stellt deine Kamera wieder her.")
+    tab:AddParagraph("Tipp",
+        "Mit Spectate siehst du die Kamera des Ziels. Ausschalten stellt deine Kamera wieder her.")
 end
 
-function Players.Unload()
-    -- Aufräumen läuft über Hub:OnUnload in Init
-end
-
-return Players
+return PlayersModule
