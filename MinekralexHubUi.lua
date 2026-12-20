@@ -1,41 +1,11 @@
 --[[
     ╔══════════════════════════════════════════════╗
-    ║              MinekralexHubUi v1.6            ║
-    ║  Modulares Hub-UI  |  1 Script  |  Delta OK  ║
+    ║              MinekralexHubUi v1.7                    ║
+    ║  Modulares Hub-UI  |  1 Script  |  Delta OK          ║
     ╚══════════════════════════════════════════════╝
-
-    Neu in 1.5:
-      - Farbschemata: 3 Vorlagen + Benutzerdefiniert (je 3 Farben), Auswahl beim ersten Start
-      - Alles (Schema, GitHub-Links, Einstellungen, Waypoints) in minekralexhub.json
-      - Ordner modules/ : jedes Modul hat modules/[Modulname].json
-      - Modul-API: api.Version, api.SchemeColor1..3, api.SaveData(t), api.LoadData()
-      - Module brauchen jetzt Name (Module.Name) und eine Init-Funktion
-
-    Modul-Vorlage:
-        local Module = {Name = "MeinModul"}
-        function Module.Init(api)
-            local data = api.LoadData()      -- Tabelle (leer, falls noch nichts gespeichert)
-            local tab = api:CreateTab("Mein Tab")
-            ...
-            api.SaveData(data)
-        end
-        return Module
-
-    Neu in 1.4:
-      - WalkSpeed/JumpPower werden gegen Resets der Spiele gehalten
-      - Rejoin in denselben Server (mit Fallback)
-      - ColorPicker (Akzentfarbe live änderbar, wird gespeichert)
-      - Dropdown:Refresh(), Multi-Select, Spieler-Dropdown
-      - Separator + Paragraph (wächst automatisch), AddLabel wächst jetzt auch
-      - Einklappbare Sections
-      - Suchfeld über der Tab-Liste (ab 6 Modul-Tabs)
-      - Waypoints mit eigenen Namen, einzeln löschbar
-      - Fenster-Animation beim Öffnen/Schließen
-      - Hub-Updater (Version von GitHub prüfen)
-      - Open-Button verschiebbar (Position wird gespeichert)
 ]]
 
-local HUB_VERSION = "1.6" -- einzige Stelle für die Versionsnummer (der Updater liest sie aus dem Script auf GitHub)
+local HUB_VERSION = "1.7" -- einzige Stelle für die Versionsnummer (der Updater liest sie aus dem Script auf GitHub)
 
 --------------------------------------------------------------------
 -- KONFIGURATION (Updater)
@@ -437,6 +407,21 @@ function Hub:SetScheme(name, colors, noSave)
     end
 end
 
+-- Wie SetScheme, aber gedrosselt: für Farbwähler, die beim Ziehen viele Änderungen pro Sekunde melden.
+-- Das Umfärben der ganzen UI ist teuer (v.a. auf Mobile) -> höchstens ca. 16x pro Sekunde.
+local livePending, liveScheduled = nil, false
+function Hub:SetSchemeLive(name, colors)
+    livePending = {name, colors}
+    if liveScheduled then return end
+    liveScheduled = true
+    task.delay(0.06, function()
+        liveScheduled = false
+        local p = livePending
+        livePending = nil
+        if p and Gui.Parent then Hub:SetScheme(p[1], p[2]) end
+    end)
+end
+
 -- Nur die Akzentfarbe ändern (wird zum benutzerdefinierten Schema)
 function Hub:SetAccent(color, noSave)
     Hub:SetScheme(Scheme.CustomName, {color, Hub.SchemeColor2, Hub.SchemeColor3}, noSave)
@@ -455,28 +440,74 @@ local function endDrag()
     if d.OnEnd then Safe(d.OnEnd) end
 end
 
+-- Sichtbarer Bereich (passt zu AbsolutePosition, da IgnoreGuiInset = true)
+local function viewport()
+    if Gui and Gui.AbsoluteSize.X > 0 and Gui.AbsoluteSize.Y > 0 then return Gui.AbsoluteSize end
+    local cam = Workspace.CurrentCamera
+    return (cam and cam.ViewportSize) or Vector2.new(1280, 720)
+end
+
+-- Touch-Positionen können je nach Gerät/Executor mit oder ohne GUI-Inset (Topbar) geliefert werden.
+-- Beim Antippen eines Elements prüfen wir, welche Variante zu dessen AbsolutePosition passt,
+-- und merken uns das Ergebnis. (Behebt falsche Farbwähler-Positionen auf Mobile.)
+local touchOffset -- Vector2 | nil (nil = noch unbekannt)
+
+local function inRect(p, obj)
+    local a, sz = obj.AbsolutePosition, obj.AbsoluteSize
+    return p.X >= a.X - 2 and p.X <= a.X + sz.X + 2 and p.Y >= a.Y - 2 and p.Y <= a.Y + sz.Y + 2
+end
+
+local function calibrateTouch(input, obj)
+    if input.UserInputType ~= Enum.UserInputType.Touch or not obj then return end
+    local inset = GuiService:GetGuiInset()
+    local p = Vector2.new(input.Position.X, input.Position.Y)
+    local a, b = inRect(p, obj), inRect(p + inset, obj)
+    if a and not b then
+        touchOffset = Vector2.new(0, 0)
+    elseif b and not a then
+        touchOffset = inset
+    elseif not a and not b then
+        -- Gerät mit untypischem Inset: Versatz direkt aus der Elementmitte schätzen
+        local c = obj.AbsolutePosition + obj.AbsoluteSize / 2
+        local dy = c.Y - p.Y
+        if math.abs(dy) < 120 then touchOffset = Vector2.new(0, math.max(dy, 0)) end
+    end
+end
+
 -- Position in Bildschirm-Koordinaten (passt zu AbsolutePosition bei IgnoreGuiInset = true)
 local function screenPoint(input, pos)
     if input.UserInputType == Enum.UserInputType.Touch then
-        return pos + GuiService:GetGuiInset()
+        return Vector2.new(pos.X, pos.Y) + (touchOffset or GuiService:GetGuiInset())
     end
     return UIS:GetMouseLocation()
 end
 
 -- onMove(pos, screenPos) | scroller = ScrollingFrame, das während des Drags nicht scrollen soll
-local function beginDrag(input, onMove, scroller, onEnd)
+-- hitObj (optional): angetipptes Element, dient zum Kalibrieren der Touch-Koordinaten
+local function beginDrag(input, onMove, scroller, onEnd, hitObj)
     endDrag()
-    activeDrag = {Input = input, Move = onMove, Scroller = scroller, OnEnd = onEnd}
+    calibrateTouch(input, hitObj)
+    activeDrag = {Input = input, Move = onMove, Scroller = scroller, OnEnd = onEnd, Last = input.Position}
     if scroller then scroller.ScrollingEnabled = false end
     Safe(onMove, input.Position, screenPoint(input, input.Position))
+end
+
+-- Gehört dieses Event zum laufenden Drag? Bei Touch zuerst über das InputObject,
+-- sonst (falls der Executor es neu erzeugt) über die Nähe zur letzten Position.
+local function sameTouch(d, i)
+    if i == d.Input then return true end
+    if i.UserInputType ~= Enum.UserInputType.Touch then return false end
+    local a, b = i.Position, d.Last
+    return Vector2.new(a.X - b.X, a.Y - b.Y).Magnitude < 80
 end
 
 Hub:Connect(UIS.InputChanged, function(i)
     local d = activeDrag
     if not d then return end
     local isTouch = d.Input.UserInputType == Enum.UserInputType.Touch
-    if (isTouch and i == d.Input)
+    if (isTouch and sameTouch(d, i))
     or (not isTouch and i.UserInputType == Enum.UserInputType.MouseMovement) then
+        d.Last = i.Position
         Safe(d.Move, i.Position, screenPoint(d.Input, i.Position))
     end
 end)
@@ -485,7 +516,7 @@ Hub:Connect(UIS.InputEnded, function(i)
     local d = activeDrag
     if not d then return end
     local isTouch = d.Input.UserInputType == Enum.UserInputType.Touch
-    if (isTouch and (i == d.Input or d.Input.UserInputState == Enum.UserInputState.End))
+    if (isTouch and (sameTouch(d, i) or d.Input.UserInputState == Enum.UserInputState.End))
     or (not isTouch and i.UserInputType == Enum.UserInputType.MouseButton1) then
         endDrag()
     end
@@ -499,9 +530,10 @@ end
 --------------------------------------------------------------------
 -- Fenster (CanvasGroup -> ganze UI lässt sich ein-/ausblenden)
 --------------------------------------------------------------------
+local WIN_W, WIN_H = 580, 370
 local Window = Create("CanvasGroup", {
     Name = "Window",
-    Size = UDim2.fromOffset(580, 370),
+    Size = UDim2.fromOffset(WIN_W, WIN_H),
     AnchorPoint = Vector2.new(0.5, 0.5),
     Position = UDim2.fromScale(0.5, 0.5),
     BackgroundColor3 = Theme.Background,
@@ -510,6 +542,23 @@ local Window = Create("CanvasGroup", {
 }, { Corner(10) })
 
 local WinScale = Create("UIScale", {Scale = 1, Parent = Window})
+
+-- Fenstergröße an den Bildschirm anpassen (kleine Handys)
+local function fitWindow()
+    local vp = viewport()
+    Window.Size = UDim2.fromOffset(
+        math.min(WIN_W, math.max(vp.X - 24, 320)),
+        math.min(WIN_H, math.max(vp.Y - 24, 250)))
+end
+fitWindow()
+Hub:Connect(Gui:GetPropertyChangedSignal("AbsoluteSize"), fitWindow)
+
+do -- gespeicherte Fensterposition (Mittelpunkt, relativ zum Bildschirm) wiederherstellen
+    local p = Config.Window
+    if type(p) == "table" and type(p.x) == "number" and type(p.y) == "number" then
+        Window.Position = UDim2.fromScale(math.clamp(p.x, 0.05, 0.95), math.clamp(p.y, 0.05, 0.95))
+    end
+end
 
 local winStroke = Stroke(Theme.ElementHi, 1)
 winStroke.Parent = Window
@@ -641,20 +690,40 @@ local Content = Create("Frame", {
     BackgroundTransparency = 1, ClipsDescendants = true, Parent = Body,
 })
 
--- Fenster verschieben
+-- Fenster verschieben (PC: Maus, Mobile: Finger) - ziehen an der Titelleiste.
+-- Eigene, unsichtbare Ziehfläche über der Titelleiste (ohne X/– Buttons), damit Touch sicher ankommt.
+local DragHandle = Create("TextButton", {
+    Name = "DragHandle", Text = "", BackgroundTransparency = 1, AutoButtonColor = false,
+    Size = UDim2.new(1, -76, 1, 0), ZIndex = 5, Parent = Topbar,
+})
+
+local function saveWindowPos()
+    local vp = viewport()
+    local a, sz = Window.AbsolutePosition, Window.AbsoluteSize
+    local cx, cy = (a.X + sz.X / 2) / vp.X, (a.Y + sz.Y / 2) / vp.Y
+    Window.Position = UDim2.fromScale(cx, cy) -- Offsets in Skalierung umwandeln
+    Config.Window = {x = cx, y = cy}
+    saveConfig()
+end
+
 local function MakeDraggable(handle, target)
     Hub:Connect(handle.InputBegan, function(i)
-        if isPointerStart(i) then
-            local startPos, startIn = target.Position, i.Position
-            beginDrag(i, function(pos)
-                local d = pos - startIn
-                target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
-                                            startPos.Y.Scale, startPos.Y.Offset + d.Y)
-            end)
-        end
+        if not isPointerStart(i) then return end
+        local startPos, startIn = target.Position, i.Position
+        local startAbs, size = target.AbsolutePosition, target.AbsoluteSize
+        local vp = viewport()
+        local minVis = 70 -- so viel von der Titelleiste bleibt mindestens sichtbar
+        beginDrag(i, function(pos)
+            local d = pos - startIn
+            -- im Bildschirm halten: Titelleiste bleibt immer greifbar
+            local nx = math.clamp(startAbs.X + d.X, minVis - size.X, vp.X - minVis)
+            local ny = math.clamp(startAbs.Y + d.Y, 0, vp.Y - 44)
+            target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + (nx - startAbs.X),
+                                        startPos.Y.Scale, startPos.Y.Offset + (ny - startAbs.Y))
+        end, nil, saveWindowPos, handle)
     end)
 end
-MakeDraggable(Topbar, Window)
+MakeDraggable(DragHandle, Window)
 
 --------------------------------------------------------------------
 -- Öffnen/Schließen mit Animation + verschiebbarer Open-Button
@@ -667,15 +736,10 @@ local OpenBtn = Create("TextButton", {
 }, { Corner(21) })
 AccentProp(OpenBtn, "BackgroundColor3")
 
-local function viewport()
-    local cam = Workspace.CurrentCamera
-    return (cam and cam.ViewportSize) or Vector2.new(1280, 720)
-end
-
 do -- gespeicherte Position wiederherstellen
     local p = Config.OpenBtn
     if type(p) == "table" and type(p.x) == "number" and type(p.y) == "number" then
-        OpenBtn.Position = UDim2.fromScale(math.clamp(p.x, 0, 0.95), math.clamp(p.y, 0, 0.95))
+        OpenBtn.Position = UDim2.fromScale(math.clamp(p.x, 0, 0.93), math.clamp(p.y, 0, 0.9))
     end
 end
 
@@ -715,7 +779,7 @@ Hub:Connect(OpenBtn.InputBegan, function(i)
     local moved, lastX, lastY = false, base.X, base.Y
     beginDrag(i, function(pos)
         local d = pos - startIn
-        if not moved and d.Magnitude > 6 then moved = true end
+        if not moved and d.Magnitude > 8 then moved = true end
         if moved then
             local vp, sz = viewport(), OpenBtn.AbsoluteSize
             lastX = math.clamp(base.X + d.X, 0, math.max(vp.X - sz.X, 0))
@@ -730,7 +794,7 @@ Hub:Connect(OpenBtn.InputBegan, function(i)
         else
             SetOpen(true)
         end
-    end)
+    end, OpenBtn)
 end)
 
 --------------------------------------------------------------------
@@ -1377,7 +1441,7 @@ function Tab:AddColorPicker(text, default, callback)
                 s = math.clamp((sp.X - sv.AbsolutePosition.X) / math.max(sv.AbsoluteSize.X, 1), 0, 1)
                 v = 1 - math.clamp((sp.Y - sv.AbsolutePosition.Y) / math.max(sv.AbsoluteSize.Y, 1), 0, 1)
                 apply()
-            end, page)
+            end, page, nil, svHit)
         end
     end)
     Hub:Connect(hueHit.InputBegan, function(i)
@@ -1385,7 +1449,7 @@ function Tab:AddColorPicker(text, default, callback)
             beginDrag(i, function(_, sp)
                 h = math.clamp((sp.Y - hue.AbsolutePosition.Y) / math.max(hue.AbsoluteSize.Y, 1), 0, 1)
                 apply()
-            end, page)
+            end, page, nil, hueHit)
         end
     end)
     Hub:Connect(header.Activated, function() panel.Visible = not panel.Visible end)
@@ -1664,7 +1728,7 @@ end
 
 local function parseVersion(src)
     src = tostring(src or "")
-    -- 1) Script-Datei: local HUB_VERSION = "1.6"
+    -- 1) Script-Datei: local HUB_VERSION = "1.7"
     local v = src:match('HUB_VERSION%s*=%s*["\']([%d%.]+)["\']')
     -- 1b) ältere Script-Versionen: Version = "1.5"
     if not v then v = src:match('Version%s*=%s*["\']([%d%.]+)["\']') end
@@ -1824,7 +1888,7 @@ do
         pickers[i] = Main:AddColorPicker(labels[i], start[i], function(c)
             local cols = {}
             for j = 1, 3 do cols[j] = (j == i) and c or pickers[j]:Get() end
-            Hub:SetScheme(Scheme.CustomName, cols)
+            Hub:SetSchemeLive(Scheme.CustomName, cols)
             schemeDd:Set(Scheme.CustomName, true)
         end)
     end
@@ -1937,7 +2001,7 @@ do
             dpick[i] = pt:AddColorPicker(labels[i], Scheme.Custom[i], function(c)
                 local cols = {}
                 for j = 1, 3 do cols[j] = (j == i) and c or dpick[j]:Get() end
-                Hub:SetScheme(Scheme.CustomName, cols)
+                Hub:SetSchemeLive(Scheme.CustomName, cols)
                 setSwatches(customCard, cols)
             end)
         end
@@ -1975,6 +2039,16 @@ do
     if FirstRun then showDialog() end
 end
 
+Main:AddSection("Fenster")
+Main:AddButton("Fenster zurücksetzen (Position)", function()
+    Window.Position = UDim2.fromScale(0.5, 0.5)
+    OpenBtn.Position = UDim2.new(0, 12, 0.5, -21)
+    Config.Window, Config.OpenBtn = nil, nil
+    saveConfig()
+    Hub:Notify("Fenster- und M-Button-Position zurückgesetzt")
+end)
+Main:AddLabel("Fenster verschieben: Titelleiste ziehen (PC + Mobile)")
+
 Main:AddSection("Hub")
 local updPara = Main:AddParagraph("MinekralexHub v" .. Hub.Version, "Update-Status: noch nicht geprüft.")
 Hub._onUpdateStatus = function(msg) updPara:Set("Update-Status: " .. msg) end
@@ -1985,7 +2059,7 @@ Main:AddButton("Update installieren", function()
     task.spawn(function() Hub:InstallUpdate() end)
 end)
 Main:AddSeparator()
-Main:AddLabel("Ein-/Ausblenden: RightShift  |  Mobile: Button 'M' (zum Verschieben ziehen)")
+Main:AddLabel("Ein-/Ausblenden: RightShift  |  Button 'M' (PC + Mobile): ziehen = verschieben, tippen = öffnen")
 Main:AddButton("Hub komplett entladen", function() Hub:Destroy() end)
 
 --------------------------------------------------------------------
