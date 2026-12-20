@@ -35,12 +35,13 @@
       - Open-Button verschiebbar (Position wird gespeichert)
 ]]
 
+local HUB_VERSION = "1.6" -- einzige Stelle für die Versionsnummer (der Updater liest sie aus dem Script auf GitHub)
+
 --------------------------------------------------------------------
 -- KONFIGURATION (Updater)
 --------------------------------------------------------------------
 local UPDATE = {
-    -- Datei, die NUR die Versionsnummer enthält, z.B. "1.4"
-    -- Beispiel: "https://raw.githubusercontent.com/USER/REPO/main/version.txt"
+    -- Optional. Nicht nötig: ohne VersionUrl wird die Version direkt aus ScriptUrl gelesen.
     VersionUrl = "",
     -- Raw-Link zu diesem Script (für "Update installieren").
     -- Wenn VersionUrl leer ist, wird die Version aus diesem Script gelesen (Version = "x.y").
@@ -137,20 +138,41 @@ function Scheme.FromTable(t)
     return out
 end
 
+local function q8(c)
+    return Color3.fromRGB(math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5))
+end
+
+-- Alle abgeleiteten Farben sind auf 8 Bit gerundet und paarweise verschieden.
+-- Das ist nötig, weil das Umfärben der UI Farben per Wertevergleich zuordnet:
+-- zwei gleiche Farben würden sonst vertauscht und das Schema "klemmt".
 function Scheme.Derive(colors)
-    local acc, bg, surf = colors[1], colors[2], colors[3]
+    local acc, bg, surf = q8(colors[1]), q8(colors[2]), q8(colors[3])
     local dark = (0.299 * bg.R + 0.587 * bg.G + 0.114 * bg.B) < 0.5
     local pole = dark and Color3.new(1, 1, 1) or Color3.new(0, 0, 0)
-    return {
+    local out = {
         Accent     = acc,
         Background = bg,
-        Sidebar    = bg:Lerp(surf, 0.3),
-        Topbar     = bg:Lerp(surf, 0.6),
+        Sidebar    = q8(bg:Lerp(surf, 0.3)),
+        Topbar     = q8(bg:Lerp(surf, 0.6)),
         Element    = surf,
-        ElementHi  = surf:Lerp(pole, 0.08),
+        ElementHi  = q8(surf:Lerp(pole, 0.08)),
         Text       = dark and Color3.fromRGB(235, 237, 245) or Color3.fromRGB(25, 27, 35),
         SubText    = dark and Color3.fromRGB(150, 155, 175) or Color3.fromRGB(95, 100, 120),
     }
+    local taken = {[Theme.Danger] = true}
+    local order = {"Accent", "Background", "Element", "Text", "SubText", "ElementHi", "Topbar", "Sidebar"}
+    for _, k in ipairs(order) do
+        local c = out[k]
+        local n = 0
+        while taken[c] and n < 40 do
+            n += 1
+            local r, g, b = math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5)
+            c = Color3.fromRGB(r, g, b < 255 and b + 1 or b - 1)
+        end
+        taken[c] = true
+        out[k] = c
+    end
+    return out
 end
 
 --------------------------------------------------------------------
@@ -158,7 +180,7 @@ end
 --------------------------------------------------------------------
 local Hub = {
     Name        = "MinekralexHubUi",
-    Version     = "1.5",
+    Version     = HUB_VERSION,
     SchemeName  = "",   -- wird beim Laden der Config gesetzt
     SchemeColor1 = Color3.new(), SchemeColor2 = Color3.new(), SchemeColor3 = Color3.new(),
     _schemeListeners = {},
@@ -1259,7 +1281,7 @@ function Tab:AddColorPicker(text, default, callback)
     })
 
     local panel = Create("Frame", {
-        Size = UDim2.new(1, 0, 0, 116), BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 148), BackgroundTransparency = 1,
         Visible = false, LayoutOrder = 1, Parent = holder,
     })
 
@@ -1320,8 +1342,29 @@ function Tab:AddColorPicker(text, default, callback)
         AutoButtonColor = false, ZIndex = 4, Parent = hue,
     })
 
+    local hexBox = Create("TextBox", {
+        Text = "", PlaceholderText = "#RRGGBB oder R,G,B", ClearTextOnFocus = false,
+        Font = Theme.Font, TextSize = 13, TextColor3 = Theme.Text,
+        PlaceholderColor3 = Theme.SubText, BackgroundColor3 = Theme.Background,
+        Size = UDim2.new(1, -20, 0, 26), Position = UDim2.fromOffset(10, 114),
+        BorderSizePixel = 0, TextXAlignment = Enum.TextXAlignment.Left, Parent = panel,
+    }, { Corner(5), Create("UIPadding", {PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8)}) })
+
+    local function parseColor(txt)
+        txt = tostring(txt):gsub("%s", "")
+        local hx = txt:match("^#?(%x%x%x%x%x%x)$")
+        if hx then
+            return Color3.fromRGB(tonumber(hx:sub(1, 2), 16), tonumber(hx:sub(3, 4), 16), tonumber(hx:sub(5, 6), 16))
+        end
+        local r, g, b = txt:match("^(%d+),(%d+),(%d+)$")
+        if r then
+            return Color3.fromRGB(math.clamp(tonumber(r), 0, 255), math.clamp(tonumber(g), 0, 255), math.clamp(tonumber(b), 0, 255))
+        end
+    end
+
     local function apply(silent)
         local c = Color3.fromHSV(h, s, v)
+        hexBox.Text = toHex(c)
         sv.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
         svCursor.Position = UDim2.fromScale(s, 1 - v)
         hueCursor.Position = UDim2.fromScale(0.5, h)
@@ -1349,6 +1392,15 @@ function Tab:AddColorPicker(text, default, callback)
         end
     end)
     Hub:Connect(header.Activated, function() panel.Visible = not panel.Visible end)
+    Hub:Connect(hexBox.FocusLost, function()
+        local c = parseColor(hexBox.Text)
+        if c then
+            h, s, v = c:ToHSV()
+            apply()
+        else
+            hexBox.Text = toHex(Color3.fromHSV(h, s, v))
+        end
+    end)
 
     local obj = {Instance = holder}
     function obj:Get() return Color3.fromHSV(h, s, v) end
@@ -1615,8 +1667,10 @@ end
 
 local function parseVersion(src)
     src = tostring(src or "")
-    -- 1) Script-Datei: Version = "1.5"
-    local v = src:match('Version%s*=%s*["\']([%d%.]+)["\']')
+    -- 1) Script-Datei: local HUB_VERSION = "1.6"
+    local v = src:match('HUB_VERSION%s*=%s*["\']([%d%.]+)["\']')
+    -- 1b) ältere Script-Versionen: Version = "1.5"
+    if not v then v = src:match('Version%s*=%s*["\']([%d%.]+)["\']') end
     -- 2) reine Versionsdatei: "1.5"
     if not v then v = src:match("^%s*[vV]?(%d+[%d%.]*)%s*$") end
     return v
@@ -1807,7 +1861,7 @@ do
 
         local row = Create("Frame", {
             BackgroundTransparency = 1, Position = UDim2.fromOffset(16, 64),
-            Size = UDim2.new(1, -32, 0, 92), Parent = dlg,
+            Size = UDim2.new(1, -32, 0, 78), Parent = dlg,
         }, {
             Create("UIListLayout", {
                 FillDirection = Enum.FillDirection.Horizontal,
@@ -1817,7 +1871,7 @@ do
 
         local panel = Create("ScrollingFrame", { -- Farbwähler für "Benutzerdefiniert"
             BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false,
-            Position = UDim2.fromOffset(16, 164), Size = UDim2.new(1, -32, 1, -216),
+            Position = UDim2.fromOffset(16, 150), Size = UDim2.new(1, -32, 1, -198),
             ScrollBarThickness = 3, CanvasSize = UDim2.new(),
             AutomaticCanvasSize = Enum.AutomaticSize.Y, Parent = dlg,
         }, {
@@ -1847,7 +1901,7 @@ do
 
             local sw = Create("Frame", {
                 BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 8),
-                Size = UDim2.new(1, -16, 0, 44), Parent = card,
+                Size = UDim2.new(1, -16, 0, 36), Parent = card,
             }, {
                 Create("UIListLayout", {
                     FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4),
@@ -1866,7 +1920,7 @@ do
             Create("TextLabel", {
                 Text = name, Font = Theme.FontBold, TextSize = 13, TextColor3 = Theme.Text,
                 TextWrapped = true, BackgroundTransparency = 1,
-                Position = UDim2.fromOffset(4, 56), Size = UDim2.new(1, -8, 0, 30), Parent = card,
+                Position = UDim2.fromOffset(4, 46), Size = UDim2.new(1, -8, 0, 26), Parent = card,
             })
             local hit = Create("TextButton", {
                 Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = card,
