@@ -1,11 +1,11 @@
 --[[
     ╔══════════════════════════════════════════════╗
-    ║              MinekralexHubUi v1.7                    ║
-    ║  Modulares Hub-UI  |  1 Script  |  Delta OK          ║
+    ║                 MinekralexHubUi v1.8                 ║
+    ║      Modulares Hub-UI  |  1 Script  |  Delta OK      ║
     ╚══════════════════════════════════════════════╝
 ]]
 
-local HUB_VERSION = "1.7" -- einzige Stelle für die Versionsnummer (der Updater liest sie aus dem Script auf GitHub)
+local HUB_VERSION = "1.8" -- einzige Stelle für die Versionsnummer (der Updater liest sie aus dem Script auf GitHub)
 
 --------------------------------------------------------------------
 -- KONFIGURATION (Updater)
@@ -440,6 +440,41 @@ local function endDrag()
     if d.OnEnd then Safe(d.OnEnd) end
 end
 
+-- Position (Scale+Offset) direkt in Pixel umrechnen, OHNE AbsolutePosition zu lesen.
+-- AbsolutePosition/AbsoluteSize werden von der Engine erst einen Frame NACH einer
+-- Positionsänderung aktualisiert - wer sie sofort danach ausliest, bekommt den alten
+-- Wert. Genau das verursachte das Ruckeln beim Ziehen-Start und das Zurückspringen
+-- beim Loslassen. Position selbst ist dagegen immer sofort aktuell.
+local function udim2ToPx(u, vp)
+    return Vector2.new(u.X.Scale * vp.X + u.X.Offset, u.Y.Scale * vp.Y + u.Y.Offset)
+end
+
+-- Sanftes Ziehen für große UI-Elemente (Fenster, M-Button): Input-Events setzen nur ein
+-- Ziel, die sichtbare Position nähert sich ihm jeden Frame an. Das gleicht unregelmäßig
+-- eintreffende Touch-Events aus (kein Ruckeln mehr beim Start) und sorgt dafür, dass beim
+-- Loslassen exakt an der letzten gezogenen Stelle aufgehört wird (kein Zurückspringen).
+local smoothTarget, smoothGoal -- GuiObject, Vector2 (Ziel in Pixel-Offset)
+
+local function startSmoothDrag(obj, initial)
+    smoothTarget, smoothGoal = obj, initial
+end
+local function setSmoothGoal(x, y)
+    smoothGoal = Vector2.new(x, y)
+end
+local function stopSmoothDrag()
+    smoothTarget, smoothGoal = nil, nil
+end
+
+Hub:Connect(RunService.RenderStepped, function(dt)
+    if not (smoothTarget and smoothGoal) then return end
+    local pos = smoothTarget.Position
+    local cx, cy = pos.X.Offset, pos.Y.Offset
+    local alpha = 1 - math.exp(-dt * 28) -- framerate-unabhängig, erreicht das Ziel in ~100 ms
+    smoothTarget.Position = UDim2.fromOffset(
+        cx + (smoothGoal.X - cx) * alpha,
+        cy + (smoothGoal.Y - cy) * alpha)
+end)
+
 -- Sichtbarer Bereich (passt zu AbsolutePosition, da IgnoreGuiInset = true)
 local function viewport()
     if Gui and Gui.AbsoluteSize.X > 0 and Gui.AbsoluteSize.Y > 0 then return Gui.AbsoluteSize end
@@ -632,26 +667,33 @@ Create("Frame", {
     BackgroundColor3 = Theme.ElementHi, BorderSizePixel = 0, Parent = Sidebar,
 })
 
--- Suchfeld (erscheint erst bei vielen Modul-Tabs)
-local SEARCH_MIN_TABS = 6
+-- Globale Suche: immer sichtbares Suchfeld, durchsucht Tab-Namen UND alle Einstellungen
+-- (Toggles, Slider, Dropdowns, Buttons, Sections, ...) über alle Tabs hinweg.
 local SEARCH_H = 32
 local SearchWrap = Create("Frame", {
     Size = UDim2.new(1, -12, 0, 26), Position = UDim2.fromOffset(6, PINNED_H + 6),
-    BackgroundColor3 = Theme.Element, BorderSizePixel = 0, Visible = false, Parent = Sidebar,
+    BackgroundColor3 = Theme.Element, BorderSizePixel = 0, Parent = Sidebar,
 }, { Corner(6) })
 local SearchBox = Create("TextBox", {
-    Text = "", PlaceholderText = "Suche...", ClearTextOnFocus = false,
+    Text = "", PlaceholderText = "Suche (Tabs & Einstellungen)...", ClearTextOnFocus = false,
     Font = Theme.Font, TextSize = 13, TextColor3 = Theme.Text,
     PlaceholderColor3 = Theme.SubText, BackgroundTransparency = 1,
     TextXAlignment = Enum.TextXAlignment.Left,
-    Size = UDim2.new(1, -16, 1, 0), Position = UDim2.fromOffset(8, 0),
+    Size = UDim2.new(1, -34, 1, 0), Position = UDim2.fromOffset(8, 0),
     Parent = SearchWrap,
 })
+local SearchClear = Create("TextButton", {
+    Text = "✕", Font = Theme.FontBold, TextSize = 12, TextColor3 = Theme.SubText,
+    BackgroundTransparency = 1, Size = UDim2.fromOffset(24, 26),
+    Position = UDim2.new(1, -26, 0, 0), Visible = false, Parent = SearchWrap,
+})
 
--- Darunter scrollbar: alle Modul-Tabs
+local SEARCH_TOP = PINNED_H + 2 + SEARCH_H
+
+-- Darunter scrollbar: alle Modul-Tabs (normale Ansicht, wenn nicht gesucht wird)
 local ModuleTabList = Create("ScrollingFrame", {
-    Size = UDim2.new(1, 0, 1, -(PINNED_H + 2)),
-    Position = UDim2.fromOffset(0, PINNED_H + 2),
+    Size = UDim2.new(1, 0, 1, -SEARCH_TOP),
+    Position = UDim2.fromOffset(0, SEARCH_TOP),
     BackgroundTransparency = 1, BorderSizePixel = 0,
     ScrollBarThickness = 2,
     CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
@@ -662,28 +704,108 @@ local ModuleTabList = Create("ScrollingFrame", {
 })
 AccentProp(ModuleTabList, "ScrollBarImageColor3")
 
+-- Treffer-Liste (Suchergebnisse über alle Tabs), liegt an derselben Stelle wie ModuleTabList
+local SearchResults = Create("ScrollingFrame", {
+    Size = UDim2.new(1, 0, 1, -SEARCH_TOP),
+    Position = UDim2.fromOffset(0, SEARCH_TOP),
+    BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false,
+    ScrollBarThickness = 2,
+    CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    Parent = Sidebar,
+}, {
+    Padding(6),
+    Create("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}),
+})
+AccentProp(SearchResults, "ScrollBarImageColor3")
+local SearchEmptyLbl = Create("TextLabel", {
+    Text = "Keine Treffer", Font = Theme.Font, TextSize = 12, TextColor3 = Theme.SubText,
+    BackgroundTransparency = 1, Size = UDim2.new(1, -12, 0, 24), Visible = false,
+    LayoutOrder = 9999, Parent = SearchResults,
+})
+
 local PINNED_TABS = {Main = true, Universal = true}
 
--- Suchfeld ein-/ausblenden + Filter anwenden
-local function refreshTabList()
-    local count = 0
-    for name in pairs(Hub.Tabs) do
-        if not PINNED_TABS[name] then count += 1 end
+-- Springt zu einem Treffer: Tab aktivieren, ggf. eingeklappte Section öffnen,
+-- zur Stelle scrollen und das Element kurz farblich hervorheben.
+local function jumpToResult(entry)
+    if not (entry.Instance and entry.Instance.Parent) then return end -- Element existiert nicht mehr
+    Hub:SelectTab(entry.Tab)
+    local sec = entry.Container and Hub._SectionByContainer[entry.Container]
+    if sec and sec:IsCollapsed() then sec:Set(false) end
+    SearchBox.Text = "" -- Suche schließen, normale Tab-Ansicht zeigen
+    task.defer(function()
+        RunService.Heartbeat:Wait() -- Layout nach Tab-Wechsel/Aufklappen aktualisieren lassen
+        local page, inst = entry.Tab.Page, entry.Instance
+        if inst.Parent and page then
+            local y = inst.AbsolutePosition.Y - page.AbsolutePosition.Y + page.CanvasPosition.Y - 14
+            page.CanvasPosition = Vector2.new(0, math.max(y, 0))
+            local hl = Create("UIStroke", {Thickness = 2, Parent = inst})
+            AccentProp(hl, "Color")
+            Tween(hl, {Transparency = 1}, 0.9)
+            task.delay(0.9, function() hl:Destroy() end)
+        end
+    end)
+end
+
+local function makeResultRow(entry, order)
+    local row = Create("TextButton", {
+        Text = "", AutoButtonColor = false, BackgroundColor3 = Theme.Sidebar,
+        Size = UDim2.new(1, 0, 0, 36), LayoutOrder = order, Parent = SearchResults,
+    }, { Corner(6) })
+    Create("TextLabel", {
+        Text = entry.Tab.Name, Font = Theme.FontBold, TextSize = 10, TextColor3 = Theme.SubText,
+        TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
+        Size = UDim2.new(1, -16, 0, 14), Position = UDim2.fromOffset(8, 3), Parent = row,
+    })
+    local lbl = Create("TextLabel", {
+        Text = (entry.Kind == "section" and "▾ " or "") .. entry.Text,
+        Font = Theme.Font, TextSize = 13, TextColor3 = Theme.Text,
+        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+        BackgroundTransparency = 1, Size = UDim2.new(1, -16, 0, 16),
+        Position = UDim2.fromOffset(8, 17), Parent = row,
+    })
+    Hub:Connect(row.MouseEnter, function() Tween(row, {BackgroundColor3 = Theme.ElementHi}) end)
+    Hub:Connect(row.MouseLeave, function() Tween(row, {BackgroundColor3 = Theme.Sidebar}) end)
+    Hub:Connect(row.Activated, function() jumpToResult(entry) end)
+end
+
+local function runSearch(q)
+    for _, c in ipairs(SearchResults:GetChildren()) do
+        if c:IsA("TextButton") then c:Destroy() end
     end
-    local show = count >= SEARCH_MIN_TABS
-    SearchWrap.Visible = show
-    local top = PINNED_H + 2 + (show and SEARCH_H or 0)
-    ModuleTabList.Position = UDim2.fromOffset(0, top)
-    ModuleTabList.Size = UDim2.new(1, 0, 1, -top)
-    if not show and SearchBox.Text ~= "" then SearchBox.Text = "" end
-    local q = show and string.lower(SearchBox.Text) or ""
-    for name, tab in pairs(Hub.Tabs) do
-        if not PINNED_TABS[name] then
-            tab.Button.Visible = (q == "") or (string.find(string.lower(name), q, 1, true) ~= nil)
+    local matches = {}
+    for _, entry in ipairs(Hub._SearchIndex) do
+        if entry.Instance and entry.Instance.Parent then
+            local hay = string.lower(entry.Text)
+            local tabHay = string.lower(entry.Tab.Name)
+            if string.find(hay, q, 1, true) or string.find(tabHay, q, 1, true) then
+                table.insert(matches, entry)
+            end
         end
     end
+    table.sort(matches, function(a, b)
+        if a.Tab.Name ~= b.Tab.Name then return a.Tab.Name < b.Tab.Name end
+        return a.Seq < b.Seq
+    end)
+    local MAX_RESULTS = 60
+    for i, entry in ipairs(matches) do
+        if i > MAX_RESULTS then break end
+        makeResultRow(entry, i)
+    end
+    SearchEmptyLbl.Visible = (#matches == 0)
+end
+
+-- Suchfeld -> Treffer-Liste ein-/ausblenden + Filter anwenden
+local function refreshTabList()
+    local q = string.lower(SearchBox.Text)
+    local searching = q ~= ""
+    SearchClear.Visible = searching
+    ModuleTabList.Visible = not searching
+    SearchResults.Visible = searching
+    if searching then runSearch(q) end
 end
 Hub:Connect(SearchBox:GetPropertyChangedSignal("Text"), refreshTabList)
+Hub:Connect(SearchClear.Activated, function() SearchBox.Text = "" end)
 
 local Content = Create("Frame", {
     Position = UDim2.fromOffset(130, 0), Size = UDim2.new(1, -130, 1, 0),
@@ -697,10 +819,9 @@ local DragHandle = Create("TextButton", {
     Size = UDim2.new(1, -76, 1, 0), ZIndex = 5, Parent = Topbar,
 })
 
-local function saveWindowPos()
+local function saveWindowPos(centerX, centerY)
     local vp = viewport()
-    local a, sz = Window.AbsolutePosition, Window.AbsoluteSize
-    local cx, cy = (a.X + sz.X / 2) / vp.X, (a.Y + sz.Y / 2) / vp.Y
+    local cx, cy = centerX / vp.X, centerY / vp.Y
     Window.Position = UDim2.fromScale(cx, cy) -- Offsets in Skalierung umwandeln
     Config.Window = {x = cx, y = cy}
     saveConfig()
@@ -709,18 +830,27 @@ end
 local function MakeDraggable(handle, target)
     Hub:Connect(handle.InputBegan, function(i)
         if not isPointerStart(i) then return end
-        local startPos, startIn = target.Position, i.Position
-        local startAbs, size = target.AbsolutePosition, target.AbsoluteSize
         local vp = viewport()
+        -- Pixelgenaue Startposition direkt aus Position berechnen (siehe udim2ToPx oben)
+        local startCenter = udim2ToPx(target.Position, vp)
+        target.Position = UDim2.fromOffset(startCenter.X, startCenter.Y) -- gleiche Stelle, jetzt in Offset-Form
+        local startIn = i.Position
+        local halfW, halfH = target.AbsoluteSize.X / 2, target.AbsoluteSize.Y / 2
         local minVis = 70 -- so viel von der Titelleiste bleibt mindestens sichtbar
+        local goalX, goalY = startCenter.X, startCenter.Y
+        startSmoothDrag(target, Vector2.new(goalX, goalY))
         beginDrag(i, function(pos)
             local d = pos - startIn
+            local vp2 = viewport()
             -- im Bildschirm halten: Titelleiste bleibt immer greifbar
-            local nx = math.clamp(startAbs.X + d.X, minVis - size.X, vp.X - minVis)
-            local ny = math.clamp(startAbs.Y + d.Y, 0, vp.Y - 44)
-            target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + (nx - startAbs.X),
-                                        startPos.Y.Scale, startPos.Y.Offset + (ny - startAbs.Y))
-        end, nil, saveWindowPos, handle)
+            goalX = math.clamp(startCenter.X + d.X, minVis - halfW, vp2.X - minVis + halfW)
+            goalY = math.clamp(startCenter.Y + d.Y, halfH, vp2.Y - 44 + halfH)
+            setSmoothGoal(goalX, goalY)
+        end, nil, function()
+            stopSmoothDrag()
+            target.Position = UDim2.fromOffset(goalX, goalY) -- exakt am letzten Ziel anhalten
+            saveWindowPos(goalX, goalY)
+        end, handle)
     end)
 end
 MakeDraggable(DragHandle, Window)
@@ -775,19 +905,27 @@ end)
 -- Open-Button: ziehen = verschieben, kurzer Klick/Tipp = öffnen
 Hub:Connect(OpenBtn.InputBegan, function(i)
     if not isPointerStart(i) then return end
-    local base, startIn = OpenBtn.AbsolutePosition, i.Position
+    -- Pixelgenaue Startposition direkt aus Position berechnen (siehe udim2ToPx oben)
+    local base = udim2ToPx(OpenBtn.Position, viewport())
+    local startIn = i.Position
     local moved, lastX, lastY = false, base.X, base.Y
     beginDrag(i, function(pos)
         local d = pos - startIn
-        if not moved and d.Magnitude > 8 then moved = true end
+        if not moved and d.Magnitude > 8 then
+            moved = true
+            OpenBtn.Position = UDim2.fromOffset(base.X, base.Y) -- gleiche Stelle, jetzt in Offset-Form
+            startSmoothDrag(OpenBtn, Vector2.new(base.X, base.Y))
+        end
         if moved then
             local vp, sz = viewport(), OpenBtn.AbsoluteSize
             lastX = math.clamp(base.X + d.X, 0, math.max(vp.X - sz.X, 0))
             lastY = math.clamp(base.Y + d.Y, 0, math.max(vp.Y - sz.Y, 0))
-            OpenBtn.Position = UDim2.fromOffset(lastX, lastY)
+            setSmoothGoal(lastX, lastY)
         end
     end, nil, function()
         if moved then
+            stopSmoothDrag()
+            OpenBtn.Position = UDim2.fromOffset(lastX, lastY) -- exakt am letzten Ziel anhalten
             local vp = viewport()
             Config.OpenBtn = {x = lastX / vp.X, y = lastY / vp.Y}
             saveConfig()
@@ -835,11 +973,26 @@ end
 local Tab = {}
 Tab.__index = Tab
 
+-- Globale Suche: jedes Element mit sichtbarem Text trägt sich hier ein, tab-übergreifend.
+Hub._SearchIndex = {}        -- Liste: {Tab=, Text=, Instance=, Container=, Seq=, Kind=}
+Hub._SectionByContainer = {} -- [Container-Frame] = Section-Objekt (zum Aufklappen beim Springen)
+local _searchSeq = 0
+
 -- Elemente landen im aktuellen Section-Container (oder direkt auf der Seite)
 function Tab:_Parent() return self._container or self.Page end
 function Tab:_Next()
     self._order = (self._order or 0) + 1
     return self._order
+end
+
+-- Element für die globale Suche eintragen. inst = Frame/Instance, zu dem gesprungen wird.
+function Tab:_Index(text, inst, kind)
+    if not inst or not text or text == "" then return end
+    _searchSeq += 1
+    table.insert(Hub._SearchIndex, {
+        Tab = self, Text = tostring(text), Instance = inst,
+        Container = self._container, Seq = _searchSeq, Kind = kind,
+    })
 end
 
 function Tab:_Row(height)
@@ -890,6 +1043,7 @@ function Tab:AddSection(text, startCollapsed)
         Size = UDim2.new(1, -20, 1, 0), Position = UDim2.fromOffset(20, 0), Parent = header,
     })
     AccentProp(title, "TextColor3")
+    self:_Index(text, header, "section") -- vor dem Wechsel des Containers eintragen
 
     local container = Create("Frame", {
         Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
@@ -906,6 +1060,7 @@ function Tab:AddSection(text, startCollapsed)
     end
     function obj:Toggle() obj:Set(not collapsed) end
     function obj:IsCollapsed() return collapsed end
+    Hub._SectionByContainer[container] = obj
 
     Hub:Connect(header.Activated, function() obj:Toggle() end)
     if startCollapsed then obj:Set(true) end
@@ -932,6 +1087,7 @@ function Tab:AddSeparator(text)
             AutomaticSize = Enum.AutomaticSize.XY, Size = UDim2.fromOffset(0, 0), Parent = f,
         }, { Create("UIPadding", {PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8)}) })
     end
+    self:_Index(text, f)
     return {Instance = f}
 end
 
@@ -961,6 +1117,7 @@ function Tab:AddParagraph(title, text)
             titleLbl.Visible = newTitle ~= ""
         end
     end
+    self:_Index(title and title ~= "" and title or text, row)
     return obj
 end
 
@@ -973,6 +1130,7 @@ function Tab:AddLabel(text)
         Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
         Parent = row,
     })
+    self:_Index(text, row)
     return { Set = function(_, t) lbl.Text = tostring(t) end, Instance = row, Label = lbl }
 end
 
@@ -986,6 +1144,7 @@ function Tab:AddButton(text, callback)
     Hub:Connect(btn.MouseEnter, function() Tween(row, {BackgroundColor3 = Theme.ElementHi}) end)
     Hub:Connect(btn.MouseLeave, function() Tween(row, {BackgroundColor3 = Theme.Element}) end)
     Hub:Connect(btn.Activated, function() Safe(callback) end)
+    self:_Index(text, row)
     return { Instance = row, SetText = function(_, t) btn.Text = tostring(t) end }
 end
 
@@ -1023,6 +1182,7 @@ function Tab:AddToggle(text, default, callback)
     BindAccent(track, render)
     render()
     if state then Safe(callback, state) end
+    self:_Index(text, row)
     return obj
 end
 
@@ -1079,6 +1239,7 @@ function Tab:AddSlider(text, min, max, default, callback, step)
         end
     end)
     obj:Set(value, true)
+    self:_Index(text, row)
     return obj
 end
 
@@ -1098,6 +1259,7 @@ function Tab:AddTextbox(text, placeholder, callback)
         TextXAlignment = Enum.TextXAlignment.Left, Parent = row,
     }, { Corner(5), Create("UIPadding", {PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6)}) })
     Hub:Connect(box.FocusLost, function(enter) Safe(callback, box.Text, enter) end)
+    self:_Index(text, row)
     return {
         Set = function(_, t) box.Text = tostring(t) end,
         Get = function() return box.Text end,
@@ -1273,6 +1435,7 @@ function Tab:_BuildDropdown(text, options, default, callback, multi)
     end)
     BindAccent(holder, render)
     build()
+    self:_Index(text, holder)
     return obj
 end
 
@@ -1470,6 +1633,7 @@ function Tab:AddColorPicker(text, default, callback)
         apply(silent)
     end
     apply(true)
+    self:_Index(text, holder)
     return obj
 end
 
@@ -2048,6 +2212,7 @@ Main:AddButton("Fenster zurücksetzen (Position)", function()
     Hub:Notify("Fenster- und M-Button-Position zurückgesetzt")
 end)
 Main:AddLabel("Fenster verschieben: Titelleiste ziehen (PC + Mobile)")
+Main:AddLabel("Tipp: Das Suchfeld oben in der Tab-Leiste durchsucht auch alle Einstellungen in allen Tabs, nicht nur Tab-Namen.")
 
 Main:AddSection("Hub")
 local updPara = Main:AddParagraph("MinekralexHub v" .. Hub.Version, "Update-Status: noch nicht geprüft.")
