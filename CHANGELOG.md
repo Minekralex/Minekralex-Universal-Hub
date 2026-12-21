@@ -2,6 +2,17 @@
 
 Alle wichtigen Änderungen am Hub. Neueste Version oben.
 
+## v1.8
+
+### Neu
+- Globale Suche: durchsucht nicht mehr nur Tab-Namen, sondern alle Toggles, Slider, Dropdowns, Buttons, Labels und Sections über alle Tabs hinweg. Ein Treffer springt direkt zur Stelle (öffnet den Tab, klappt eingeklappte Sections auf, scrollt hin und hebt das Element kurz farblich hervor)
+
+### Geändert
+- Suchfeld ist jetzt immer sichtbar (vorher erst ab 6 Modul-Tabs)
+
+### Behoben
+- Fenster- und M-Button-Ziehen deutlich glatter: Ruckeln beim Start und das Zurückspringen beim Loslassen behoben, dazu ein sanftes Nachlaufen der Position statt direkter 1:1-Übernahme der Touch-Events
+
 ## v1.7
 
 ### Neu
