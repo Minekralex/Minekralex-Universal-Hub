@@ -469,10 +469,20 @@ Hub:Connect(RunService.RenderStepped, function(dt)
     if not (smoothTarget and smoothGoal) then return end
     local pos = smoothTarget.Position
     local cx, cy = pos.X.Offset, pos.Y.Offset
-    local alpha = 1 - math.exp(-dt * 28) -- framerate-unabhängig, erreicht das Ziel in ~100 ms
-    smoothTarget.Position = UDim2.fromOffset(
-        cx + (smoothGoal.X - cx) * alpha,
-        cy + (smoothGoal.Y - cy) * alpha)
+    local gx, gy = math.floor(smoothGoal.X + 0.5), math.floor(smoothGoal.Y + 0.5)
+    local dx, dy = gx - cx, gy - cy
+    if dx == 0 and dy == 0 then return end -- nichts zu tun: KEIN Position-Write
+
+    local alpha = 1 - math.exp(-dt * 28)
+    local nx = cx + dx * alpha
+    local ny = cy + dy * alpha
+    -- nahe genug am Ziel: einrasten statt ewig anzunähern
+    if math.abs(gx - nx) < 1 then nx = gx end
+    if math.abs(gy - ny) < 1 then ny = gy end
+    nx, ny = math.floor(nx + 0.5), math.floor(ny + 0.5)
+    if nx ~= cx or ny ~= cy then
+        smoothTarget.Position = UDim2.fromOffset(nx, ny)
+    end
 end)
 
 -- Sichtbarer Bereich (passt zu AbsolutePosition, da IgnoreGuiInset = true)
@@ -848,7 +858,7 @@ local function MakeDraggable(handle, target)
             setSmoothGoal(goalX, goalY)
         end, nil, function()
             stopSmoothDrag()
-            target.Position = UDim2.fromOffset(goalX, goalY) -- exakt am letzten Ziel anhalten
+            target.Position = UDim2.fromOffset(math.floor(goalX + 0.5), math.floor(goalY + 0.5)) -- exakt am letzten Ziel anhalten
             saveWindowPos(goalX, goalY)
         end, handle)
     end)
@@ -925,7 +935,7 @@ Hub:Connect(OpenBtn.InputBegan, function(i)
     end, nil, function()
         if moved then
             stopSmoothDrag()
-            OpenBtn.Position = UDim2.fromOffset(lastX, lastY) -- exakt am letzten Ziel anhalten
+            OpenBtn.Position = UDim2.fromOffset(math.floor(lastX + 0.5), math.floor(lastY + 0.5)) -- exakt am letzten Ziel anhalten
             local vp = viewport()
             Config.OpenBtn = {x = lastX / vp.X, y = lastY / vp.Y}
             saveConfig()
