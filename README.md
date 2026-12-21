@@ -2,7 +2,7 @@
 
 Modulares Hub-UI für Roblox-Executor (getestet auf Delta-Basis, mobil und PC). Das Hub ist **ein einziges Script** mit den Tabs **Main** und **Universal**. Weitere Tabs kommen über Module, die per GitHub-Raw-Link nachgeladen werden.
 
-Aktuelle Version: **1.7** (siehe [CHANGELOG.md](CHANGELOG.md))
+Aktuelle Version: **1.8** (siehe [CHANGELOG.md](CHANGELOG.md))
 
 ## Inhalt
 
