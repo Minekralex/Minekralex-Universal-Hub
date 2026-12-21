@@ -42,6 +42,7 @@ function EventTrigger.Init(api)
     local lastClick, loopAcc, rLoopAcc = 0, 0, 0
     local UpdateHud, SetLoop, SetRLoop
     local selLabel, loopToggle, rLoopToggle, remoteLabel
+    local rArgsBox -- wird weiter unten im UI gesetzt (RemoteSpy schreibt hier hinein)
 
     local Remotes, RemoteIndex = {}, 0
 
@@ -65,6 +66,14 @@ function EventTrigger.Init(api)
             if w ~= "" then table.insert(list, w) end
         end
         return list
+    end
+
+    -- kleiner Helfer zum Erzeugen von Instanzen
+    local function mk(class, props, parent)
+        local o = Instance.new(class)
+        for k, v in pairs(props) do o[k] = v end
+        o.Parent = parent
+        return o
     end
 
     -- gespeicherte Werte übernehmen (mit Typprüfung)
@@ -476,7 +485,7 @@ function EventTrigger.Init(api)
     end)
 
     ------------------------------------------------------------
-    -- UI
+    -- UI: Event Trigger
     ------------------------------------------------------------
     local tab = api:CreateTab("Event Trigger")
 
@@ -567,7 +576,7 @@ function EventTrigger.Init(api)
     tab:AddButton("Nächste ▶", function() StepRemote(1) end)
 
     tab:AddSection("Remote Events – Feuern")
-    local rArgsBox = tab:AddTextbox("Argumente", "z.B. 5, true, \"Text\", @player", function(text)
+    rArgsBox = tab:AddTextbox("Argumente", "z.B. 5, true, \"Text\", @player", function(text)
         S.RArgsText = tostring(text or "")
         data.RArgsText = S.RArgsText
         save()
@@ -588,6 +597,608 @@ function EventTrigger.Init(api)
         data.RInterval = v
         save()
     end, 0.1)
+
+    ------------------------------------------------------------
+    -- Gemeinsame Helfer: Kopieren
+    ------------------------------------------------------------
+    local function CopyText(txt, what)
+        if type(setclipboard) == "function" then
+            setclipboard(txt)
+            api:Notify(what .. " kopiert", 1.5)
+        else
+            api:Notify("setclipboard wird vom Executor nicht unterstützt", 3)
+        end
+    end
+
+    ------------------------------------------------------------
+    -- REMOTE SPY
+    -- Protokolliert FireServer/InvokeServer-Aufrufe des Spiels (nicht deine eigenen).
+    ------------------------------------------------------------
+    do
+        local SP = {
+            On = false, Fire = true, Invoke = true, Group = true,
+            Max = 30, Filter = "", Ignore = {},
+        }
+        if type(data.SpyFire) == "boolean" then SP.Fire = data.SpyFire end
+        if type(data.SpyInvoke) == "boolean" then SP.Invoke = data.SpyInvoke end
+        if type(data.SpyGroup) == "boolean" then SP.Group = data.SpyGroup end
+        if tonumber(data.SpyMax) then SP.Max = math.clamp(math.floor(tonumber(data.SpyMax)), 10, 50) end
+        if type(data.SpyFilterText) ~= "string" then data.SpyFilterText = "" end
+        if type(data.SpyIgnoreText) ~= "string" then data.SpyIgnoreText = "" end
+        SP.Filter = data.SpyFilterText:lower()
+        SP.Ignore = ParseList(data.SpyIgnoreText)
+
+        local Log, logDirty = {}, false
+        local hookInstalled, hookAlive = false, true
+        local logHolder, spyToggle, ignoreBox
+        local RefreshLog
+
+        ---------------- Serialisierung ----------------
+        local function num(n)
+            local s = string.format("%.4f", n)
+            s = s:gsub("0+$", "")
+            s = s:gsub("%.$", "")
+            if s == "" or s == "-0" then s = "0" end
+            return s
+        end
+
+        local function luaSeg(name)
+            if name:match("^[%a_][%w_]*$") then return "." .. name end
+            return "[" .. string.format("%q", name) .. "]"
+        end
+
+        local function InstPath(inst)
+            if inst == Player then return 'game:GetService("Players").LocalPlayer' end
+            if Player.Character and inst == Player.Character then
+                return 'game:GetService("Players").LocalPlayer.Character'
+            end
+            local chain, cur = {}, inst
+            while cur and cur ~= game do
+                table.insert(chain, 1, cur)
+                cur = cur.Parent
+            end
+            if cur ~= game or #chain == 0 then
+                return "nil --[[ " .. inst.Name .. " (nicht im Spiel) ]]"
+            end
+            local s = 'game:GetService("' .. chain[1].ClassName .. '")'
+            for i = 2, #chain do s = s .. luaSeg(chain[i].Name) end
+            return s
+        end
+
+        -- full = true: gültiger Lua-Code; false: kurze Vorschau
+        local function ser(v, full, depth)
+            depth = depth or 0
+            local t = typeof(v)
+            if v == nil then return "nil"
+            elseif t == "string" then
+                if not full and #v > 40 then return string.format("%q", v:sub(1, 40)) .. "…" end
+                return string.format("%q", v)
+            elseif t == "number" then
+                if v ~= v then return "0/0" end
+                if v == math.huge then return "math.huge" end
+                if v == -math.huge then return "-math.huge" end
+                return tostring(v)
+            elseif t == "boolean" then return tostring(v)
+            elseif t == "Instance" then
+                if full then return InstPath(v) end
+                return v.ClassName .. "(" .. v.Name .. ")"
+            elseif t == "Vector3" then
+                return ("Vector3.new(%s, %s, %s)"):format(num(v.X), num(v.Y), num(v.Z))
+            elseif t == "Vector2" then
+                return ("Vector2.new(%s, %s)"):format(num(v.X), num(v.Y))
+            elseif t == "CFrame" then
+                if not full then return ("CFrame(%s, %s, %s)"):format(num(v.X), num(v.Y), num(v.Z)) end
+                local c = {v:GetComponents()}
+                for i = 1, #c do c[i] = num(c[i]) end
+                return "CFrame.new(" .. table.concat(c, ", ") .. ")"
+            elseif t == "Color3" then
+                return ("Color3.new(%s, %s, %s)"):format(num(v.R), num(v.G), num(v.B))
+            elseif t == "EnumItem" then return tostring(v)
+            elseif t == "table" then
+                local maxDepth = full and 6 or 2
+                if depth >= maxDepth then return full and "{}" or "{...}" end
+                local limit = full and math.huge or 12
+                local parts, count, n = {}, 0, #v
+                for i = 1, n do
+                    count += 1
+                    if count > limit then parts[#parts + 1] = "..." break end
+                    parts[#parts + 1] = ser(v[i], full, depth + 1)
+                end
+                if count <= limit then
+                    for k, val in pairs(v) do
+                        local isArr = type(k) == "number" and k >= 1 and k <= n and k % 1 == 0
+                        if not isArr then
+                            count += 1
+                            if count > limit then parts[#parts + 1] = "..." break end
+                            local ks
+                            if type(k) == "string" and k:match("^[%a_][%w_]*$") then ks = k
+                            else ks = "[" .. ser(k, full, depth + 1) .. "]" end
+                            parts[#parts + 1] = ks .. " = " .. ser(val, full, depth + 1)
+                        end
+                    end
+                end
+                return "{" .. table.concat(parts, ", ") .. "}"
+            end
+            if full then return "nil --[[ " .. t .. " ]]" end
+            return "<" .. t .. ">"
+        end
+
+        local function Preview(args)
+            if args.n == 0 then return "(keine Argumente)" end
+            local parts = {}
+            for i = 1, args.n do parts[i] = ser(args[i], false) end
+            local s = table.concat(parts, ", ")
+            if #s > 200 then s = s:sub(1, 200) .. "…" end
+            return s
+        end
+
+        local function BuildCode(e)
+            local parts = {}
+            for i = 1, e.Args.n do parts[i] = ser(e.Args[i], true) end
+            return ("%s:%s(%s)"):format(InstPath(e.Remote), e.Method, table.concat(parts, ", "))
+        end
+
+        -- Argumente -> Text für das Argumentfeld (ParseArgs). nil + Grund, wenn nicht möglich.
+        local function ToArgsText(args)
+            local parts = {}
+            local char = Player.Character
+            local root = char and (char.PrimaryPart or char:FindFirstChild("HumanoidRootPart"))
+            for i = 1, args.n do
+                local v, t = args[i], typeof(args[i])
+                if v == nil then parts[i] = "nil"
+                elseif t == "number" then
+                    if v ~= v or v == math.huge or v == -math.huge then return nil, "Sonderzahl" end
+                    parts[i] = tostring(v)
+                elseif t == "boolean" then parts[i] = tostring(v)
+                elseif v == Player then parts[i] = "@player"
+                elseif char and v == char then parts[i] = "@char"
+                elseif root and v == root then parts[i] = "@root"
+                elseif t == "string" then
+                    if v:find(",", 1, true) then return nil, "Komma im Text" end
+                    parts[i] = '"' .. v .. '"'
+                else
+                    return nil, "Typ " .. t
+                end
+            end
+            return table.concat(parts, ", ")
+        end
+
+        ---------------- Logging ----------------
+        local function OnRemoteCall(remote, method, args)
+            if not SP.On then return end
+            if method == "FireServer" and not SP.Fire then return end
+            if method == "InvokeServer" and not SP.Invoke then return end
+            local name = remote.Name
+            local low = name:lower()
+            for _, w in ipairs(SP.Ignore) do
+                if w == low then return end
+            end
+            if SP.Filter ~= "" and not low:find(SP.Filter, 1, true) then return end
+
+            local preview = Preview(args)
+            local last = Log[#Log]
+            if SP.Group and last and last.Remote == remote and last.Method == method
+            and last.Preview == preview then
+                last.Count += 1
+            else
+                table.insert(Log, {
+                    Remote = remote, Name = name, Method = method,
+                    Args = args, Preview = preview, Count = 1,
+                })
+                while #Log > SP.Max do table.remove(Log, 1) end
+            end
+            logDirty = true
+        end
+
+        local function InstallHook()
+            if hookInstalled then return true end
+            if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+                return false
+            end
+            local isCaller = type(checkcaller) == "function" and checkcaller or function() return false end
+            local wrap = type(newcclosure) == "function" and newcclosure or function(f) return f end
+            local old
+            local ok = pcall(function()
+                old = hookmetamethod(game, "__namecall", wrap(function(self, ...)
+                    -- Hier KEINE weiteren Methodenaufrufe (sie würden den Namecall-Zustand überschreiben):
+                    -- nur Eigenschaften lesen und die Auswertung verzögern.
+                    if hookAlive and SP.On then
+                        local method = getnamecallmethod()
+                        if (method == "FireServer" or method == "InvokeServer")
+                        and typeof(self) == "Instance" and not isCaller() then
+                            local cn = self.ClassName
+                            if cn == "RemoteEvent" or cn == "RemoteFunction" or cn == "UnreliableRemoteEvent" then
+                                task.defer(OnRemoteCall, self, method, table.pack(...))
+                            end
+                        end
+                    end
+                    return old(self, ...)
+                end))
+            end)
+            hookInstalled = ok and old ~= nil
+            return hookInstalled
+        end
+
+        ---------------- Aktionen ----------------
+        local function UseEntry(e)
+            if not e.Remote.Parent then api:Notify("Remote existiert nicht mehr", 2) return end
+            local idx
+            for i, r in ipairs(Remotes) do
+                if r == e.Remote then idx = i break end
+            end
+            if not idx then
+                table.insert(Remotes, e.Remote)
+                idx = #Remotes
+            end
+            RemoteIndex = idx
+            UpdateRemoteLabel()
+            local txt, why = ToArgsText(e.Args)
+            if txt then
+                S.RArgsText = txt
+                data.RArgsText = txt
+                save()
+                if rArgsBox then rArgsBox:Set(txt) end
+                api:Notify("Remote + Argumente im Tab \"Event Trigger\" übernommen", 3)
+            else
+                api:Notify("Remote übernommen, Argumente nicht umwandelbar (" .. why .. ")", 4)
+            end
+        end
+
+        local function IgnoreEntry(e)
+            local low = e.Name:lower()
+            if not table.find(SP.Ignore, low) then
+                table.insert(SP.Ignore, low)
+                data.SpyIgnoreText = table.concat(SP.Ignore, ",")
+                save()
+                if ignoreBox then ignoreBox:Set(data.SpyIgnoreText) end
+            end
+            for i = #Log, 1, -1 do
+                if Log[i].Name:lower() == low then table.remove(Log, i) end
+            end
+            RefreshLog()
+            api:Notify("Ignoriert: " .. e.Name, 2)
+        end
+
+        ---------------- Log-Anzeige ----------------
+        local function MakeRow(e, order)
+            local T = api.Theme
+            local row = mk("Frame", {
+                Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = T.Element,
+                BorderSizePixel = 0, LayoutOrder = order,
+            }, logHolder)
+            mk("UICorner", {CornerRadius = UDim.new(0, 6)}, row)
+
+            local alive = e.Remote.Parent ~= nil
+            mk("TextLabel", {
+                Text = ("[%s] %s%s"):format(e.Method == "FireServer" and "F" or "I", e.Name,
+                    e.Count > 1 and (" ×" .. e.Count) or ""),
+                Font = Enum.Font.GothamBold, TextSize = 13,
+                TextColor3 = alive and T.Text or T.SubText,
+                TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, -164, 0, 20), Position = UDim2.fromOffset(10, 3),
+            }, row)
+            mk("TextLabel", {
+                Text = e.Preview, Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = T.SubText,
+                TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, -164, 0, 16), Position = UDim2.fromOffset(10, 23),
+            }, row)
+
+            local function small(text, x, w, color, cb)
+                local b = mk("TextButton", {
+                    Text = text, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = T.Text,
+                    BackgroundColor3 = color, Size = UDim2.fromOffset(w, 22),
+                    Position = UDim2.new(1, x, 0.5, -11), BorderSizePixel = 0,
+                }, row)
+                mk("UICorner", {CornerRadius = UDim.new(0, 5)}, b)
+                b.Activated:Connect(cb)
+            end
+            small("Wählen", -154, 56, T.ElementHi, function() UseEntry(e) end)
+            small("Code", -94, 44, T.ElementHi, function() CopyText(BuildCode(e), "Code") end)
+            small("Ign.", -46, 40, T.Danger, function() IgnoreEntry(e) end)
+        end
+
+        function RefreshLog()
+            logDirty = false
+            if not logHolder then return end
+            for _, c in ipairs(logHolder:GetChildren()) do
+                if c:IsA("GuiObject") then c:Destroy() end
+            end
+            if #Log == 0 then
+                mk("TextLabel", {
+                    Text = "Noch keine Aufrufe protokolliert.", Font = Enum.Font.Gotham, TextSize = 13,
+                    TextColor3 = api.Theme.SubText, BackgroundTransparency = 1,
+                    Size = UDim2.new(1, 0, 0, 24),
+                }, logHolder)
+                return
+            end
+            local order = 0
+            for i = #Log, 1, -1 do -- neueste zuerst
+                order += 1
+                MakeRow(Log[i], order)
+            end
+        end
+
+        ---------------- UI ----------------
+        local spyTab = api:CreateTab("Remote Spy")
+
+        spyTab:AddSection("RemoteSpy – Steuerung")
+        spyToggle = spyTab:AddToggle("Spy aktiv", false, function(v)
+            if v then
+                if not InstallHook() then
+                    api:Notify("Executor unterstützt hookmetamethod/getnamecallmethod nicht", 4)
+                    SP.On = false
+                    if spyToggle then spyToggle:Set(false, true) end
+                    return
+                end
+                SP.On = true
+                api:Notify("RemoteSpy läuft – löse im Spiel etwas aus", 3)
+            else
+                SP.On = false
+            end
+        end)
+        spyTab:AddToggle("FireServer loggen", SP.Fire, function(v)
+            SP.Fire = v; data.SpyFire = v; save()
+        end)
+        spyTab:AddToggle("InvokeServer loggen", SP.Invoke, function(v)
+            SP.Invoke = v; data.SpyInvoke = v; save()
+        end)
+        spyTab:AddToggle("Gleiche Aufrufe zusammenfassen", SP.Group, function(v)
+            SP.Group = v; data.SpyGroup = v; save()
+        end)
+        spyTab:AddSlider("Max. Einträge", 10, 50, SP.Max, function(v)
+            SP.Max = v; data.SpyMax = v; save()
+            while #Log > SP.Max do table.remove(Log, 1) end
+            logDirty = true
+        end, 5)
+        local filterBox = spyTab:AddTextbox("Namensfilter", "nur diese Remotes", function(text)
+            data.SpyFilterText = tostring(text or "")
+            SP.Filter = data.SpyFilterText:lower()
+            save()
+        end)
+        if data.SpyFilterText ~= "" then pcall(function() filterBox:Set(data.SpyFilterText, true) end) end
+        ignoreBox = spyTab:AddTextbox("Ignorieren", "Name1, Name2", function(text)
+            data.SpyIgnoreText = tostring(text or "")
+            SP.Ignore = ParseList(data.SpyIgnoreText)
+            save()
+        end)
+        if data.SpyIgnoreText ~= "" then pcall(function() ignoreBox:Set(data.SpyIgnoreText, true) end) end
+        spyTab:AddParagraph("Hinweis",
+            "Zeigt nur Aufrufe des Spiels, nicht die aus diesem Hub. Wählen = Remote und Argumente in den "
+            .. "Tab \"Event Trigger\" übernehmen. Code = Aufruf als Lua-Code kopieren. Ign. = Remote ausblenden "
+            .. "(z.B. wenn sie ständig feuert). Kommas in Texten lassen sich nicht übernehmen.")
+
+        spyTab:AddSection("RemoteSpy – Log")
+        spyTab:AddButton("Log leeren", function()
+            Log = {}
+            RefreshLog()
+        end)
+        spyTab:AddButton("Alles kopieren", function()
+            if #Log == 0 then api:Notify("Log ist leer", 2) return end
+            local lines = {}
+            for _, e in ipairs(Log) do
+                local code = BuildCode(e)
+                if e.Count > 1 then code = code .. " -- ×" .. e.Count end
+                lines[#lines + 1] = code
+            end
+            CopyText(table.concat(lines, "\n"), #Log .. " Aufruf(e)")
+        end)
+        logHolder = spyTab:AddHolder(4)
+        RefreshLog()
+
+        local spyAcc = 0
+        api:Connect(RunService.Heartbeat, function(dt)
+            spyAcc += dt
+            if logDirty and spyAcc >= 0.8 and spyTab.Page.Visible then
+                spyAcc = 0
+                RefreshLog()
+            end
+        end)
+
+        api:OnUnload(function()
+            SP.On = false
+            hookAlive = false -- Hook bleibt im Spiel, leitet aber nur noch durch
+        end)
+    end
+
+    ------------------------------------------------------------
+    -- PROMPT TOOLS (ProximityPrompts)
+    ------------------------------------------------------------
+    do
+        local PT = {
+            Instant = false, NoLos = false, Range = false, Mult = 2,
+            Auto = false, AutoInterval = 0.3, AutoDist = 12, Filter = "",
+        }
+        if tonumber(data.PMult) then PT.Mult = math.clamp(tonumber(data.PMult), 1, 10) end
+        if tonumber(data.PAutoInterval) then PT.AutoInterval = math.clamp(tonumber(data.PAutoInterval), 0.1, 2) end
+        if tonumber(data.PAutoDist) then PT.AutoDist = math.clamp(tonumber(data.PAutoDist), 5, 60) end
+        if type(data.PFilterText) ~= "string" then data.PFilterText = "" end
+        PT.Filter = data.PFilterText
+
+        local Prompts = {} -- [prompt] = {Hold=, Dist=, Los=}
+        local indexed, indexing, alive = false, false, true
+        local countLabel
+
+        local function CountPrompts()
+            local n = 0
+            for _ in pairs(Prompts) do n += 1 end
+            return n
+        end
+        local function UpdateCount()
+            if countLabel then countLabel:Set("Gefundene Prompts: " .. CountPrompts()) end
+        end
+
+        local function ApplyPrompt(p)
+            local o = Prompts[p]
+            if not o then return end
+            pcall(function()
+                local hold = PT.Instant and 0 or o.Hold
+                if p.HoldDuration ~= hold then p.HoldDuration = hold end
+                local dist = PT.Range and o.Dist * PT.Mult or o.Dist
+                if p.MaxActivationDistance ~= dist then p.MaxActivationDistance = dist end
+                local los = (not PT.NoLos) and o.Los or false
+                if p.RequiresLineOfSight ~= los then p.RequiresLineOfSight = los end
+            end)
+        end
+
+        local function AddPrompt(p)
+            if Prompts[p] then return end
+            Prompts[p] = {
+                Hold = p.HoldDuration, Dist = p.MaxActivationDistance, Los = p.RequiresLineOfSight,
+            }
+            ApplyPrompt(p)
+        end
+
+        local function ApplyAll()
+            for p in pairs(Prompts) do
+                if p.Parent then ApplyPrompt(p) else Prompts[p] = nil end
+            end
+        end
+
+        local function EnsureIndex()
+            if indexed or indexing then return end
+            indexing = true
+            api:Connect(workspace.DescendantAdded, function(d)
+                if indexed or indexing then
+                    if d:IsA("ProximityPrompt") then AddPrompt(d) end
+                end
+            end)
+            api:Connect(workspace.DescendantRemoving, function(d)
+                if Prompts[d] then Prompts[d] = nil end
+            end)
+            task.spawn(function()
+                local list = workspace:GetDescendants()
+                for i, d in ipairs(list) do
+                    if not alive then return end
+                    if d:IsA("ProximityPrompt") then AddPrompt(d) end
+                    if i % 4000 == 0 then task.wait() end
+                end
+                indexed, indexing = true, false
+                UpdateCount()
+            end)
+        end
+
+        local function Refresh()
+            if PT.Instant or PT.NoLos or PT.Range or PT.Auto then EnsureIndex() end
+            ApplyAll()
+            UpdateCount()
+        end
+
+        local function PromptPos(p)
+            local par = p.Parent
+            if not par then return nil end
+            if par:IsA("BasePart") then return par.Position end
+            if par:IsA("Attachment") then return par.WorldPosition end
+            if par:IsA("Model") then
+                local ok, cf = pcall(par.GetPivot, par)
+                if ok then return cf.Position end
+            end
+            return nil
+        end
+
+        local function MatchesFilter(p)
+            local words = ParseList(PT.Filter)
+            if #words == 0 then return true end
+            local hay = (p.ActionText .. " " .. p.ObjectText .. " " .. p.Name .. " "
+                .. (p.Parent and p.Parent.Name or "")):lower()
+            for _, w in ipairs(words) do
+                if hay:find(w, 1, true) then return true end
+            end
+            return false
+        end
+
+        ---------------- UI ----------------
+        local pTab = api:CreateTab("Prompt Tools")
+
+        pTab:AddSection("ProximityPrompts – Anpassen")
+        pTab:AddToggle("Sofort auslösen (Haltezeit 0)", false, function(v)
+            PT.Instant = v; Refresh()
+        end)
+        pTab:AddToggle("Sichtlinie ignorieren", false, function(v)
+            PT.NoLos = v; Refresh()
+        end)
+        pTab:AddToggle("Reichweite erhöhen", false, function(v)
+            PT.Range = v; Refresh()
+        end)
+        pTab:AddSlider("Reichweite ×", 1, 10, PT.Mult, function(v)
+            PT.Mult = v; data.PMult = v; save()
+            if PT.Range then ApplyAll() end
+        end, 0.5)
+        countLabel = pTab:AddLabel("Gefundene Prompts: 0")
+        pTab:AddButton("Prompts neu suchen", function()
+            indexed = false
+            indexing = false
+            EnsureIndex()
+            task.delay(1.5, UpdateCount)
+            api:Notify("Suche läuft...", 1.5)
+        end)
+        pTab:AddParagraph("Hinweis",
+            "Die Änderungen passieren nur bei dir (Client). Manche Spiele prüfen Reichweite oder Haltezeit "
+            .. "zusätzlich auf dem Server, dann bringt das nichts. Beim Ausschalten werden die "
+            .. "Originalwerte wiederhergestellt.")
+
+        pTab:AddSection("ProximityPrompts – Auto-Interact")
+        local autoToggle
+        autoToggle = pTab:AddToggle("Auto-Interact", false, function(v)
+            if v and type(fireproximityprompt) ~= "function" then
+                api:Notify("fireproximityprompt wird vom Executor nicht unterstützt", 4)
+                if autoToggle then autoToggle:Set(false, true) end
+                return
+            end
+            PT.Auto = v
+            Refresh()
+        end)
+        pTab:AddSlider("Intervall (s)", 0.1, 2, PT.AutoInterval, function(v)
+            PT.AutoInterval = v; data.PAutoInterval = v; save()
+        end, 0.1)
+        pTab:AddSlider("Max. Entfernung", 5, 60, PT.AutoDist, function(v)
+            PT.AutoDist = v; data.PAutoDist = v; save()
+        end, 1)
+        local pFilterBox = pTab:AddTextbox("Filter", "z.B. collect, open (leer = alle)", function(text)
+            PT.Filter = tostring(text or "")
+            data.PFilterText = PT.Filter
+            save()
+        end)
+        if PT.Filter ~= "" then pcall(function() pFilterBox:Set(PT.Filter, true) end) end
+        pTab:AddParagraph("Filter",
+            "Kommagetrennt. Ein Prompt wird ausgelöst, wenn ein Wort in Aktionstext, Objekttext, "
+            .. "Prompt-Name oder Name des Elternobjekts vorkommt. Pro Durchlauf werden höchstens die "
+            .. "5 nächsten Prompts ausgelöst.")
+
+        local pAcc = 0
+        api:Connect(RunService.Heartbeat, function(dt)
+            if not PT.Auto or type(fireproximityprompt) ~= "function" then return end
+            pAcc += dt
+            if pAcc < PT.AutoInterval then return end
+            pAcc = 0
+            local char = Player.Character
+            local root = char and (char.PrimaryPart or char:FindFirstChild("HumanoidRootPart"))
+            if not root then return end
+            local cands = {}
+            for p in pairs(Prompts) do
+                if p.Parent and p.Enabled then
+                    local pos = PromptPos(p)
+                    if pos then
+                        local d = (pos - root.Position).Magnitude
+                        if d <= PT.AutoDist and MatchesFilter(p) then
+                            cands[#cands + 1] = {P = p, D = d}
+                        end
+                    end
+                end
+            end
+            table.sort(cands, function(a, b) return a.D < b.D end)
+            for i = 1, math.min(#cands, 5) do
+                pcall(fireproximityprompt, cands[i].P)
+            end
+        end)
+
+        api:OnUnload(function()
+            alive = false
+            PT.Instant, PT.NoLos, PT.Range, PT.Auto = false, false, false, false
+            ApplyAll() -- Originalwerte zurücksetzen
+        end)
+    end
 end
 
 return EventTrigger
