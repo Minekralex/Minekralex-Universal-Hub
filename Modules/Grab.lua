@@ -1,7 +1,10 @@
-local Grab = {}
-Grab.Name = "Grab"
+--[[
+    Grab (für MinekralexHubUi v1.5+)
+]]
 
-function Grab.Init(Hub)
+local Grab = {Name = "Grab"}
+
+function Grab.Init(api)
     local Players    = game:GetService("Players")
     local RunService = game:GetService("RunService")
     local UIS        = game:GetService("UserInputService")
@@ -43,6 +46,31 @@ function Grab.Init(Hub)
     local Orbiting = {}       -- { {Part=, Orig={}, Last=Vector3, Vel=Vector3} }
     local orbitAngle = 0
 
+    ------------------------------------------------------------
+    -- Gespeicherte Einstellungen (modules/Grab.json)
+    ------------------------------------------------------------
+    local data = api.LoadData()
+    local settings = type(data.Settings) == "table" and data.Settings or {}
+    data.Settings = settings
+
+    local saveToken = 0
+    local function save() -- gedrosselt, damit Slider-Ziehen nicht ständig schreibt
+        saveToken += 1
+        local t = saveToken
+        task.delay(0.5, function()
+            if t == saveToken then api.SaveData(data) end
+        end)
+    end
+
+    local function remember(key, v)
+        S[key] = v
+        settings[key] = v
+        save()
+    end
+
+    if settings.Mode == MODE_TAP or settings.Mode == MODE_HOLD then S.Mode = settings.Mode end
+    if settings.Action == ACT_GRAB or settings.Action == ACT_ORBIT then S.Action = settings.Action end
+
     local HoldPart = Instance.new("Part")
     HoldPart.Name = "GrabHold"
     HoldPart.Anchored = true
@@ -54,9 +82,10 @@ function Grab.Init(Hub)
     HoldPart.Parent = workspace.Terrain
 
     local Outline = Instance.new("SelectionBox")
-    Outline.Color3 = Color3.new(0, 1, 0)
+    Outline.Color3 = api.SchemeColor1
     Outline.LineThickness = 0.02
     Outline.Parent = workspace.Terrain
+    api:OnSchemeChanged(function(c1) Outline.Color3 = c1 end)
 
     local distSlider, radSlider, UpdateHud, actionDropdown
 
@@ -128,9 +157,9 @@ function Grab.Init(Hub)
 
     local function OrbitAdd(part)
         local ok, why = CanGrab(part)
-        if not ok then Hub:Notify(why, 1.5) return end
+        if not ok then api:Notify(why, 1.5) return end
         if #Orbiting >= S.OrbitMax then
-            Hub:Notify("Max. " .. S.OrbitMax .. " Teile im Orbit", 1.5)
+            api:Notify("Max. " .. S.OrbitMax .. " Teile im Orbit", 1.5)
             return
         end
         if part == Current then Release(nil) end
@@ -157,7 +186,7 @@ function Grab.Init(Hub)
     ------------------------------------------------------------
     local function GrabPart(part)
         local ok, why = CanGrab(part)
-        if not ok then Hub:Notify(why, 1.5) return false end
+        if not ok then api:Notify(why, 1.5) return false end
         local oi = OrbitIndex(part)
         if oi then OrbitRemove(oi, nil) end
         Release(nil)
@@ -248,26 +277,26 @@ function Grab.Init(Hub)
     ------------------------------------------------------------
     local function SelectAllLoose()
         if not S.Enabled then
-            Hub:Notify("Erst 'Aktiv' einschalten", 2)
+            api:Notify("Erst 'Aktiv' einschalten", 2)
             return
         end
         local char = Player.Character
         local root = char and char:FindFirstChild("HumanoidRootPart")
         if not root then
-            Hub:Notify("Charakter nicht gefunden", 2)
+            api:Notify("Charakter nicht gefunden", 2)
             return
         end
 
         -- Auf Orbit umschalten, damit Werfen/Ablegen/Stopp auf die Teile wirken
         if S.Action ~= ACT_ORBIT then
-            S.Action = ACT_ORBIT
+            remember("Action", ACT_ORBIT)
             if actionDropdown then actionDropdown:Set(ACT_ORBIT, true) end
             Refresh()
         end
 
         local free = S.OrbitMax - #Orbiting
         if free <= 0 then
-            Hub:Notify("Orbit ist voll (" .. S.OrbitMax .. "). 'Max. Teile' erhöhen.", 2.5)
+            api:Notify("Orbit ist voll (" .. S.OrbitMax .. "). 'Max. Teile' erhöhen.", 2.5)
             return
         end
 
@@ -292,7 +321,7 @@ function Grab.Init(Hub)
         end
 
         if #found == 0 then
-            Hub:Notify("Keine losen Teile in Reichweite gefunden", 2.5)
+            api:Notify("Keine losen Teile in Reichweite gefunden", 2.5)
             return
         end
 
@@ -306,11 +335,11 @@ function Grab.Init(Hub)
 
         local msg = added .. " lose Teile ausgewählt"
         if #found > free then msg = msg .. " (von " .. #found .. ", Limit erreicht)" end
-        Hub:Notify(msg, 3)
+        api:Notify(msg, 3)
     end
 
     ------------------------------------------------------------
-    -- Touch-HUD
+    -- Touch-HUD (Farben folgen dem Schema)
     ------------------------------------------------------------
     local Hud = Instance.new("Frame")
     Hud.Name = "GrabHud"
@@ -319,50 +348,70 @@ function Grab.Init(Hub)
     Hud.Size = UDim2.fromOffset(72, 6 * 44 + 5 * 6)
     Hud.BackgroundTransparency = 1
     Hud.Visible = false
-    Hud.Parent = Hub.Gui
+    Hud.Parent = api.Gui
 
     local layout = Instance.new("UIListLayout", Hud)
     layout.Padding = UDim.new(0, 6)
     layout.SortOrder = Enum.SortOrder.LayoutOrder
 
-    local function HudButton(text, order, color, callback)
+    local hudButtons = {}
+
+    -- Stil: "neutral" (Element), "accent" (Akzentfarbe), "danger" (rot)
+    local function PaintHud()
+        local T = api.Theme
+        for _, e in ipairs(hudButtons) do
+            if e.Style == "danger" then
+                e.Btn.BackgroundColor3 = T.Danger
+                e.Btn.TextColor3 = Color3.new(1, 1, 1)
+            elseif e.Style == "accent" then
+                e.Btn.BackgroundColor3 = T.Accent
+                e.Btn.TextColor3 = T.Background
+            else
+                e.Btn.BackgroundColor3 = T.Element
+                e.Btn.TextColor3 = T.Text
+            end
+        end
+    end
+
+    local function HudButton(text, order, style, callback)
         local b = Instance.new("TextButton")
         b.Text = text
         b.Font = Enum.Font.GothamBold
         b.TextSize = 14
-        b.TextColor3 = Color3.new(1, 1, 1)
-        b.BackgroundColor3 = color
         b.BackgroundTransparency = 0.25
         b.Size = UDim2.new(1, 0, 0, 44)
         b.BorderSizePixel = 0
         b.LayoutOrder = order
         b.AutoButtonColor = true
+        b:SetAttribute("NoRecolor", true) -- Farben setzt PaintHud selbst
         b.Parent = Hud
         Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
-        Hub:Connect(b.Activated, callback)
+        api:Connect(b.Activated, callback)
+        table.insert(hudButtons, {Btn = b, Style = style})
         return b
     end
 
     local function SetDistance(d)
-        S.Distance = math.clamp(d, 5, 150)
+        remember("Distance", math.clamp(d, 5, 150))
         if distSlider then distSlider:Set(S.Distance, true) end
     end
     local function SetRadius(r)
-        S.OrbitRadius = math.clamp(r, 2, 50)
+        remember("OrbitRadius", math.clamp(r, 2, 50))
         if radSlider then radSlider:Set(S.OrbitRadius, true) end
     end
 
-    local neutral = Color3.fromRGB(40, 42, 56)
-    local btnUp = HudButton("▲ Weg", 1, neutral, function()
+    local btnUp = HudButton("▲ Weg", 1, "neutral", function()
         if S.Action == ACT_ORBIT then SetRadius(S.OrbitRadius + 1) else SetDistance(S.Distance + 5) end
     end)
-    local btnDown = HudButton("▼ Ran", 2, neutral, function()
+    local btnDown = HudButton("▼ Ran", 2, "neutral", function()
         if S.Action == ACT_ORBIT then SetRadius(S.OrbitRadius - 1) else SetDistance(S.Distance - 5) end
     end)
-    HudButton("Wurf",    3, Color3.fromRGB(84, 160, 220), Throw)
-    HudButton("Ablegen", 4, Color3.fromRGB(84, 200, 110), Drop)
-    HudButton("Stopp",   5, Color3.fromRGB(220, 80, 80), StopAll)
-    HudButton("Alle",    6, Color3.fromRGB(150, 110, 220), SelectAllLoose)
+    HudButton("Wurf",    3, "accent", Throw)
+    HudButton("Ablegen", 4, "accent", Drop)
+    HudButton("Stopp",   5, "danger", StopAll)
+    HudButton("Alle",    6, "accent", SelectAllLoose)
+    PaintHud()
+    api:OnSchemeChanged(PaintHud)
 
     function UpdateHud()
         Hud.Visible = S.Enabled and S.ShowHud
@@ -377,7 +426,7 @@ function Grab.Init(Hub)
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
 
-    Hub:Connect(UIS.TouchTapInWorld, function(pos, processedByUI)
+    api:Connect(UIS.TouchTapInWorld, function(pos, processedByUI)
         if processedByUI or not S.Enabled or S.Mode ~= MODE_TAP then return end
         local cam = workspace.CurrentCamera
         rayParams.FilterDescendantsInstances = {Player.Character, HoldPart}
@@ -399,7 +448,7 @@ function Grab.Init(Hub)
         end
     end)
 
-    Hub:Connect(Mouse.Button1Down, function()
+    api:Connect(Mouse.Button1Down, function()
         if not S.Enabled or S.Mode ~= MODE_HOLD then return end
         if not (Tool and Tool.Parent == Player.Character) then return end
         if S.Action == ACT_ORBIT then
@@ -408,13 +457,13 @@ function Grab.Init(Hub)
             GrabPart(Mouse.Target)
         end
     end)
-    Hub:Connect(Mouse.Button1Up, function()
+    api:Connect(Mouse.Button1Up, function()
         if S.Mode == MODE_HOLD and S.Action == ACT_GRAB and Current then
             Release(holdVel)
         end
     end)
 
-    Hub:Connect(UIS.InputChanged, function(input, gpe)
+    api:Connect(UIS.InputChanged, function(input, gpe)
         if gpe then return end
         if input.UserInputType == Enum.UserInputType.MouseWheel then
             if S.Action == ACT_ORBIT and #Orbiting > 0 then
@@ -428,7 +477,7 @@ function Grab.Init(Hub)
     ------------------------------------------------------------
     -- Frame-Updates
     ------------------------------------------------------------
-    Hub:Connect(RunService.RenderStepped, function(dt)
+    api:Connect(RunService.RenderStepped, function(dt)
         if not Current then return end
         if not Current.Parent then Release(nil) return end
         local cam = workspace.CurrentCamera
@@ -440,7 +489,7 @@ function Grab.Init(Hub)
         HoldPart.CFrame = newCF
     end)
 
-    Hub:Connect(RunService.Heartbeat, function(dt)
+    api:Connect(RunService.Heartbeat, function(dt)
         -- Greif-Jitter / Besitz-Anzeige
         if Current and Current.Parent then
             local owned = Current.ReceiveAge == 0
@@ -488,14 +537,16 @@ function Grab.Init(Hub)
         end
     end)
 
-    Hub:Connect(Player.CharacterAdded, function()
+    api:Connect(Player.CharacterAdded, function()
         if S.Enabled then
             task.wait(0.5)
             Refresh()
         end
     end)
 
-    Hub:OnUnload(function()
+    api:OnUnload(function()
+        saveToken += 1 -- ausstehendes Speichern verwerfen und direkt schreiben
+        api.SaveData(data)
         Release(nil)
         OrbitClear(nil)
         DestroyTool()
@@ -507,7 +558,7 @@ function Grab.Init(Hub)
     ------------------------------------------------------------
     -- UI
     ------------------------------------------------------------
-    local tab = Hub:CreateTab("Grab")
+    local tab = api:CreateTab("Grab")
 
     local function Hint()
         if S.Mode == MODE_TAP then
@@ -518,56 +569,72 @@ function Grab.Init(Hub)
         return "Tool im Inventar ausrüsten und klicken"
     end
 
+    -- Helfer: Wert aus der Speicherdatei übernehmen, Änderungen speichern
+    local function numSlider(text, min, max, key, step, cb)
+        if type(settings[key]) == "number" then S[key] = math.clamp(settings[key], min, max) end
+        return tab:AddSlider(text, min, max, S[key], function(v)
+            remember(key, v)
+            if cb then cb(v) end
+        end, step)
+    end
+    local function flag(text, key, cb)
+        if type(settings[key]) == "boolean" then S[key] = settings[key] end
+        return tab:AddToggle(text, S[key], function(v)
+            remember(key, v)
+            if cb then cb(v) end
+        end)
+    end
+
     tab:AddSection("Steuerung")
     tab:AddToggle("Aktiv", false, function(v)
         S.Enabled = v
         if not v then OrbitClear(nil) end
         Refresh()
-        if v then Hub:Notify(Hint(), 3) end
+        if v then api:Notify(Hint(), 3) end
     end)
     actionDropdown = tab:AddDropdown("Aktion", {ACT_GRAB, ACT_ORBIT}, S.Action, function(v)
-        S.Action = v
+        remember("Action", v)
         Refresh()
-        if S.Enabled then Hub:Notify(Hint(), 3) end
+        if S.Enabled then api:Notify(Hint(), 3) end
     end)
     tab:AddDropdown("Modus", {MODE_TAP, MODE_HOLD}, S.Mode, function(v)
-        S.Mode = v
+        remember("Mode", v)
         Refresh()
     end)
-    tab:AddToggle("Touch-Buttons anzeigen", true, function(v)
-        S.ShowHud = v
-        UpdateHud()
-    end)
+    flag("Touch-Buttons anzeigen", "ShowHud", UpdateHud)
 
     tab:AddSection("Orbit")
-    radSlider = tab:AddSlider("Radius", 2, 50, S.OrbitRadius, function(v) S.OrbitRadius = v end, 1)
-    tab:AddSlider("Geschwindigkeit", 0, 15, S.OrbitSpeed, function(v) S.OrbitSpeed = v end, 0.5)
-    tab:AddSlider("Höhe", -5, 20, S.OrbitHeight, function(v) S.OrbitHeight = v end, 0.5)
-    tab:AddSlider("Max. Teile", 1, 50, S.OrbitMax, function(v) S.OrbitMax = v end, 1)
-    tab:AddToggle("Gleichmäßig verteilen", true, function(v) S.OrbitSpread = v end)
+    radSlider = numSlider("Radius", 2, 50, "OrbitRadius", 1)
+    numSlider("Geschwindigkeit", 0, 15, "OrbitSpeed", 0.5)
+    numSlider("Höhe", -5, 20, "OrbitHeight", 0.5)
+    numSlider("Max. Teile", 1, 50, "OrbitMax", 1)
+    flag("Gleichmäßig verteilen", "OrbitSpread")
     tab:AddButton("Alle losen Teile auswählen", SelectAllLoose)
     tab:AddButton("Orbit auflösen", function()
         OrbitClear(function(e) return e.Vel end)
     end)
 
     tab:AddSection("Greifen")
-    distSlider = tab:AddSlider("Distanz", 5, 150, S.Distance, function(v) S.Distance = v end, 1)
-    tab:AddToggle("Distanz beim Greifen übernehmen", true, function(v) S.KeepDistance = v end)
-    tab:AddSlider("Wurfkraft", 20, 400, S.ThrowPower, function(v) S.ThrowPower = v end, 5)
-    tab:AddToggle("Rotation folgt Kamera", false, function(v) S.FollowRot = v end)
-    tab:AddSlider("Max. Reichweite", 10, 1000, S.MaxDistance, function(v) S.MaxDistance = v end, 10)
+    distSlider = numSlider("Distanz", 5, 150, "Distance", 1)
+    flag("Distanz beim Greifen übernehmen", "KeepDistance")
+    numSlider("Wurfkraft", 20, 400, "ThrowPower", 5)
+    flag("Rotation folgt Kamera", "FollowRot")
+    numSlider("Max. Reichweite", 10, 1000, "MaxDistance", 10)
 
-    tab:AddSection("Netzwerk")
-    tab:AddToggle("Besitz-Anzeige (grün)", true, function(v) S.ShowOwned = v end)
-    tab:AddToggle("Velocity-Jitter", true, function(v) S.Jitter = v end)
-    tab:AddSlider("Jitter-Stärke", 0, 5, S.Strength, function(v) S.Strength = v end, 0.1)
+    tab:AddSection("Netzwerk", true)
+    flag("Besitz-Anzeige (Akzentfarbe)", "ShowOwned")
+    flag("Velocity-Jitter", "Jitter")
+    numSlider("Jitter-Stärke", 0, 5, "Strength", 0.1)
 
     tab:AddSection("Aktionen")
     tab:AddButton("Werfen", Throw)
     tab:AddButton("Ablegen", Drop)
     tab:AddButton("Alles stoppen", StopAll)
 
-    tab:AddLabel("Aktion 'Orbit': Teile kreisen um deinen Charakter. HUD-Buttons ▲/▼ ändern dann den Radius.")
+    tab:AddParagraph("Orbit",
+        "Aktion 'Orbit': Teile kreisen um deinen Charakter. HUD-Buttons ▲/▼ ändern dann den Radius.")
+
+    UpdateHud()
 end
 
 return Grab
