@@ -238,12 +238,15 @@ function Hub:AccentProp(obj, prop) return AccentProp(obj, prop) end
 
 --------------------------------------------------------------------
 -- Konfiguration
---   minekralexhub.json        -> Farbschema, GitHub-Links, Einstellungen, Waypoints
---   modules/[Modulname].json  -> Daten der einzelnen Module (api.SaveData / api.LoadData)
+--   /MinekralexHub/data.json                 -> Farbschema, GitHub-Links, Einstellungen, Waypoints
+--   /MinekralexHub/modules/[Modulname].json  -> Daten der einzelnen Module (api.SaveData / api.LoadData)
 --------------------------------------------------------------------
-local CONFIG_FILE = "minekralexhub.json"
-local MODULES_DIR = "modules"
-local LEGACY_DIR  = "MinekralexHub" -- Ordner von v1.4 (wird nur zur Übernahme alter Daten gelesen)
+local HUB_DIR         = "MinekralexHub"
+local CONFIG_FILE     = HUB_DIR .. "/data.json"
+local MODULES_DIR     = HUB_DIR .. "/modules"
+local OLD_CONFIG_FILE = "minekralexhub.json" -- alt, nur zur Übernahme
+local OLD_MODULES_DIR = "modules"            -- alt, nur zur Übernahme
+local LEGACY_DIR      = HUB_DIR              -- v1.4-Dateien liegen im selben Ordner
 local Config      = {}
 local FirstRun    = true            -- true, solange noch kein Farbschema gespeichert wurde
 
@@ -255,20 +258,22 @@ local function readJson(path)
     if ok and type(data) == "table" then return data end
 end
 
-local function ensureFolder(path)
-    if type(makefolder) == "function" and type(isfolder) == "function" and not isfolder(path) then
-        pcall(makefolder, path)
-    end
+local function ensureFolders()
+    ensureFolder(HUB_DIR)     -- zuerst der Hauptordner
+    ensureFolder(MODULES_DIR) -- dann der Unterordner
 end
 
 local function saveConfig()
     if not hasFS() then return end
-    pcall(function() writefile(CONFIG_FILE, HttpService:JSONEncode(Config)) end)
+    pcall(function()
+        ensureFolders()
+        writefile(CONFIG_FILE, HttpService:JSONEncode(Config))
+    end)
 end
 
 do
-    ensureFolder(MODULES_DIR)
-    local data = readJson(CONFIG_FILE)
+    ensureFolders()
+    local data = readJson(CONFIG_FILE) or readJson(OLD_CONFIG_FILE)
     if data then
         Config = data
     else
@@ -1762,7 +1767,8 @@ end
 function Hub:_MakeApi(rec)
     local api = setmetatable({}, {__index = Hub})
     api.Module = rec
-    local dataPath = MODULES_DIR .. "/" .. safeFileName(rec.Name) .. ".json"
+    local fileName = safeFileName(rec.Name) .. ".json"
+    local dataPath = MODULES_DIR .. "/" .. fileName
     function api:CreateTab(name)
         local tab = Hub:CreateTab(name)
         if not PINNED_TABS[name] then rec.Tabs[name] = true end
@@ -1789,7 +1795,7 @@ function Hub:_MakeApi(rec)
         local data = (a == api) and b or a
         if type(data) ~= "table" or not hasFS() then return false end
         local ok = pcall(function()
-            ensureFolder(MODULES_DIR)
+            ensureFolders()
             writefile(dataPath, HttpService:JSONEncode(data))
         end)
         return ok
@@ -1800,7 +1806,7 @@ function Hub:_MakeApi(rec)
     -- Aufruf: local data = api.LoadData()  |  api.LoadData(default)  |  api:LoadData()
     function api.LoadData(a, b)
         local default = (a == api) and b or a
-        local data = readJson(dataPath)
+        local data = readJson(dataPath) or readJson(OLD_MODULES_DIR .. "/" .. fileName)
         if data then return data end
         if type(default) == "table" then return table.clone(default) end
         return {}
