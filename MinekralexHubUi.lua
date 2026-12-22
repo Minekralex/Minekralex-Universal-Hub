@@ -258,6 +258,12 @@ local function readJson(path)
     if ok and type(data) == "table" then return data end
 end
 
+local function ensureFolder(path)
+    if type(makefolder) == "function" and type(isfolder) == "function" and not isfolder(path) then
+        pcall(makefolder, path)
+    end
+end
+
 local function ensureFolders()
     ensureFolder(HUB_DIR)     -- zuerst der Hauptordner
     ensureFolder(MODULES_DIR) -- dann der Unterordner
